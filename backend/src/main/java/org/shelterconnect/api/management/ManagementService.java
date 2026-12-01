@@ -44,7 +44,9 @@ public class ManagementService {
 		editable(current);
 		ManagementInput.dogBody(body, false);
 		ManagementInput.version(body, current.updatedAt());
-		return repository.updateDog(current, ManagementInput.dogFields(body, current.fields()));
+		DogFields fields=ManagementInput.dogFields(body,current.fields());
+        if(fields.isPublic()) repository.requireActivePublicSource(id);
+        return repository.updateDog(current,fields);
 	}
 	public Page<Observation> observations(UUID subject, String dog, String cursor, String limit) {
 		UUID id = ManagementInput.id(dog);

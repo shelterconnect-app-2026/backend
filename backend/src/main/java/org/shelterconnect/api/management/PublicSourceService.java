@@ -15,7 +15,8 @@ public class PublicSourceService {
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(PublicSourceService.class);
     public record Source(UUID dogId,String animalId,UUID shelterId,UUID managementShelterId,
         String careRegNo,String shelterName,String region,String address,String contactPhone,
-        String processState,Instant fetchedAt) {}
+        String processState,Instant fetchedAt,String syncStatus,Instant lastCheckedAt,
+        Instant nextCheckAt,int consecutiveMissing,String lastError) {}
     private final JdbcClient jdbc;private final ShelterAccessService access;private final PublicAnimalClient source;
     private final TransactionTemplate transaction;
     public PublicSourceService(JdbcClient jdbc,ShelterAccessService access,PublicAnimalClient source,PlatformTransactionManager manager) {
@@ -32,7 +33,9 @@ public class PublicSourceService {
             """).param("dog",dog).query((rs,n)->new Source(dog,rs.getString("animal_id"),rs.getObject("shelter_id",UUID.class),
                 rs.getObject("management_shelter_id",UUID.class),rs.getString("care_reg_no"),rs.getString("name"),
                 rs.getString("region"),rs.getString("address"),rs.getString("contact_phone"),rs.getString("process_state"),
-                rs.getTimestamp("fetched_at").toInstant())).optional().orElseThrow(ManagementException::missing);
+                rs.getTimestamp("fetched_at").toInstant(),rs.getString("sync_status"),
+                rs.getTimestamp("checked_at")==null?null:rs.getTimestamp("checked_at").toInstant(),
+                rs.getTimestamp("next_check_at").toInstant(),rs.getInt("missing_count"),rs.getString("last_error"))).optional().orElseThrow(ManagementException::missing);
     }
     public Source link(UUID subject,UUID dog,JsonNode body) {
         access.requireDog(subject,dog);

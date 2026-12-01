@@ -23,7 +23,14 @@ public class PublicAnimalClient {
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
         .followRedirects(HttpClient.Redirect.NEVER).build();
     public PublicAnimalClient(@Value("${DATA_GO_KR_SERVICE_KEY:}") String key,JsonMapper json) { this.key=key;this.json=json; }
+    public boolean configured() { return !key.isBlank(); }
     public JsonNode fetch(String animalId) {
+        var record=lookup(animalId);
+        if(record==null) throw unavailable();
+        return record;
+    }
+    /** null means a successful, explicitly empty exact-ID response; failures always throw. */
+    public JsonNode lookup(String animalId) {
         if(key.isBlank()) throw new ManagementException(503,"PUBLIC_SOURCE_NOT_CONFIGURED","공공 데이터 연결 설정이 필요해요.");
         try {
             String query="?serviceKey="+URLEncoder.encode(URLDecoder.decode(key,StandardCharsets.UTF_8),StandardCharsets.UTF_8)
@@ -34,7 +41,7 @@ public class PublicAnimalClient {
                 if(response.statusCode()!=200) throw new IllegalStateException();
                 byte[] bytes=stream.readNBytes(262145);
                 if(bytes.length>262144) throw new IllegalStateException();
-                return parse(animalId,json.readTree(bytes));
+                return parseLookup(animalId,json.readTree(bytes));
             }
         } catch(InterruptedException interrupted) {
             Thread.currentThread().interrupt();throw unavailable();
@@ -42,6 +49,17 @@ public class PublicAnimalClient {
             // Never retain the credential-bearing URL in an exception or log.
             throw unavailable();
         }
+    }
+    JsonNode parseLookup(String animalId,JsonNode payload) {
+        if(!"00".equals(payload.at("/response/header/resultCode").asText())) throw unavailable();
+        var body=payload.at("/response/body");
+        var count=body.path("totalCount");
+        var items=body.path("items");
+        boolean empty=items.isNull() || (items.isString() && items.asText().isBlank())
+            || (items.isObject() && (items.isEmpty() || (items.size()==1 && items.path("item").isArray() && items.path("item").isEmpty())));
+        // Missing/malformed counts, partial pages or unrelated records must never hide a dog.
+        if(count.isIntegralNumber() && count.asInt()==0 && empty) return null;
+        return parse(animalId,payload);
     }
     JsonNode parse(String animalId,JsonNode payload) {
         if(!"00".equals(payload.at("/response/header/resultCode").asText())) throw unavailable();
