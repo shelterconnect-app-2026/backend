@@ -71,8 +71,9 @@ public class PublicAnimalSyncStore {
                 .param("dog",work.dogId()).param("token",work.token()).update();
             if(record!=null && error==null) jdbc.sql("UPDATE shelter.public_animal_sources SET source_record=CAST(:record AS jsonb),fetched_at=:checked WHERE dog_id=:dog")
                 .param("record",record.toString()).param("checked",utc(checked)).param("dog",work.dogId()).update();
-            if(hide) jdbc.sql("UPDATE shelter.dogs SET is_public=false,adoption_status=CASE WHEN adoption_status='ADOPTED' AND :adoption='PAUSED' THEN adoption_status ELSE :adoption END WHERE id=:dog")
-                .param("adoption","종료(입양)".equals(process)?"ADOPTED":"PAUSED").param("dog",work.dogId()).update();
+            if(hide) jdbc.sql("UPDATE shelter.dogs SET is_public=false,adoption_status=CASE WHEN :preserve AND adoption_status='ADOPTED' THEN adoption_status ELSE :adoption END WHERE id=:dog")
+                .param("adoption","종료(입양)".equals(process)?"ADOPTED":"PAUSED")
+                .param("preserve",process==null || !process.startsWith("종료(")).param("dog",work.dogId()).update();
             jdbc.sql("""
                 INSERT INTO shelter.public_animal_sync_events(dog_id,checked_at,outcome,process_state,missing_count,hidden,error_code)
                 VALUES (:dog,:checked,:outcome,:process,:missing,:hidden,:error)

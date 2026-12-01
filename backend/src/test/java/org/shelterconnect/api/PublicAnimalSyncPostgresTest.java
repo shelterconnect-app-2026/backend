@@ -97,6 +97,13 @@ class PublicAnimalSyncPostgresTest {
         assertThat(visible()).isFalse();
         assertThat(jdbc.queryForObject("SELECT adoption_status FROM shelter.dogs WHERE id=?",String.class,dog)).isEqualTo("ADOPTED");
     }
+    @Test void missingNeverLosesAnAdoptionButAnExplicitCorrectedEndStateIsReflected() {
+        finish("종료(입양)",start);
+        finish(null,start);finish(null,start.plusSeconds(12*3600));finish(null,start.plusSeconds(24*3600));
+        assertThat(jdbc.queryForObject("SELECT adoption_status FROM shelter.dogs WHERE id=?",String.class,dog)).isEqualTo("ADOPTED");
+        finish("종료(반환)",Instant.now());
+        assertThat(jdbc.queryForObject("SELECT adoption_status FROM shelter.dogs WHERE id=?",String.class,dog)).isEqualTo("PAUSED");
+    }
     @Test void shelterTransferRequiresReviewAndDoesNotSilentlyMovePermissions() {
         store.finish(claim(),record("보호중").put("careRegNo","999999999999999"),null,Instant.now());
         assertThat(state()).isEqualTo("SHELTER_CHANGED");assertThat(visible()).isFalse();
