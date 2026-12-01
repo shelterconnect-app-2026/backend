@@ -11,7 +11,7 @@ import tools.jackson.databind.JsonNode;
 /** Short DB transactions surround, but never include, the government HTTP request. */
 @Repository
 public class PublicAnimalSyncStore {
-    public record Work(UUID dogId,String animalId,String careRegNo,UUID token,Instant linkedAt) {}
+    public record Work(UUID dogId,String animalId,String careRegNo,String happenedOn,UUID token,Instant linkedAt) {}
     private final JdbcClient jdbc;
     private final TransactionTemplate tx;
     public PublicAnimalSyncStore(JdbcClient jdbc,PlatformTransactionManager manager) {
@@ -27,9 +27,9 @@ public class PublicAnimalSyncStore {
                 ORDER BY a.next_check_at,a.dog_id LIMIT 1 FOR UPDATE OF a SKIP LOCKED
             ) UPDATE shelter.public_animal_sources a SET sync_token=:token,sync_lease_until=now()+interval '2 minutes'
             FROM candidate c WHERE a.dog_id=c.dog_id
-            RETURNING a.dog_id,a.animal_id,a.care_reg_no,a.sync_token,a.linked_at
+            RETURNING a.dog_id,a.animal_id,a.care_reg_no,a.source_record->>'happenDt',a.sync_token,a.linked_at
             """).param("token",UUID.randomUUID()).query((rs,n)->new Work(rs.getObject(1,UUID.class),
-                rs.getString(2),rs.getString(3),rs.getObject(4,UUID.class),rs.getTimestamp(5).toInstant())).optional().orElse(null));
+                rs.getString(2),rs.getString(3),rs.getString(4),rs.getObject(5,UUID.class),rs.getTimestamp(6).toInstant())).optional().orElse(null));
     }
     public void finish(Work work,JsonNode record,String error,Instant timestamp) {
         // PostgreSQL timestamptz stores microseconds. Normalize before comparing the

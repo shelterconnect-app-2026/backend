@@ -41,7 +41,7 @@ class PublicAnimalSyncPostgresTest {
         jdbc.update("DELETE FROM shelter.shelters WHERE id=?",shelter);
         jdbc.update("DELETE FROM shelter.app_users WHERE id=?",user);
     }
-    ObjectNode record(String state) {return new JsonMapper().createObjectNode().put("desertionNo",animal).put("careRegNo",care).put("processState",state);}
+    ObjectNode record(String state) {return new JsonMapper().createObjectNode().put("desertionNo",animal).put("careRegNo",care).put("processState",state).put("happenDt","20261015");}
     PublicAnimalSyncStore.Work claim() {
         jdbc.update("UPDATE shelter.public_animal_sources SET next_check_at=now()-interval '1 second' WHERE dog_id=?",dog);
         return store.claim();
@@ -117,7 +117,7 @@ class PublicAnimalSyncPostgresTest {
         store.finish(work,record("종료(반환)"),null,Instant.now());assertThat(visible()).isTrue();
     }
     @Test void sourceIsClaimedOnlyOnceAndCanBeRecoveredAfterCrash() {
-        var first=claim();assertThat(first).isNotNull();assertThat(store.claim()).isNull();
+        var first=claim();assertThat(first).isNotNull();assertThat(first.happenedOn()).isEqualTo("20261015");assertThat(store.claim()).isNull();
         jdbc.update("UPDATE shelter.public_animal_sources SET sync_lease_until=now()-interval '1 second' WHERE dog_id=?",dog);
         var second=claim();assertThat(second.token()).isNotEqualTo(first.token());
         store.finish(first,record("종료(입양)"),null,Instant.now());assertThat(visible()).isTrue();
