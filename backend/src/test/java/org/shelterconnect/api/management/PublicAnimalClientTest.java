@@ -28,6 +28,27 @@ class PublicAnimalClientTest {
         item.put("upKindCd","417000");payload.withObject("/response/header").put("resultCode","22");
         assertThatThrownBy(()->client.parse(animal,payload)).isInstanceOf(ManagementException.class);
     }
+    @Test void onlyExplicitlyEmptySuccessfulResponsesMeanMissing() {
+        var payload=json.createObjectNode();payload.withObject("/response/header").put("resultCode","00");
+        var body=payload.withObject("/response/body");body.put("totalCount",0).put("items","");
+        assertThat(client.parseLookup(animal,payload)).isNull();
+        body.remove("items");
+        assertThatThrownBy(()->client.parseLookup(animal,payload)).isInstanceOf(ManagementException.class);
+        body.putObject("items").putArray("item");
+        assertThat(client.parseLookup(animal,payload)).isNull();
+        body.put("totalCount",1);
+        assertThatThrownBy(()->client.parseLookup(animal,payload)).isInstanceOf(ManagementException.class);
+        body.put("totalCount",0);payload.withObject("/response/header").put("resultCode","22");
+        assertThatThrownBy(()->client.parseLookup(animal,payload)).isInstanceOf(ManagementException.class);
+    }
+    @Test void unrelatedOrMalformedRecordsNeverCountAsMissing() {
+        var payload=json.createObjectNode();payload.withObject("/response/header").put("resultCode","00");
+        var body=payload.withObject("/response/body");body.put("totalCount",0);
+        body.withObject("/items").putArray("item").addObject().put("desertionNo","unrelated");
+        assertThatThrownBy(()->client.parseLookup(animal,payload)).isInstanceOf(ManagementException.class);
+        body.put("items","broken");
+        assertThatThrownBy(()->client.parseLookup(animal,payload)).isInstanceOf(ManagementException.class);
+    }
     @Test void missingGovernmentKeyFailsBeforeSendingAnyNetworkRequest() {
         assertThatThrownBy(()->client.fetch(animal)).isInstanceOfSatisfying(ManagementException.class,
             e->{assertThat(e.status).isEqualTo(503);assertThat(e.code).isEqualTo("PUBLIC_SOURCE_NOT_CONFIGURED");});

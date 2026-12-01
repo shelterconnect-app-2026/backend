@@ -43,6 +43,11 @@ public class ManagementRepository {
 				"""), values).param("shelter", shelterId).query(UUID.class).single();
 		return dog(id, shelterId).orElseThrow();
 	}
+    public void requireActivePublicSource(UUID dog) {
+        boolean blocked=jdbc.sql("SELECT EXISTS (SELECT 1 FROM shelter.public_animal_sources WHERE dog_id=:dog AND sync_status IN ('ENDED','MISSING','SHELTER_CHANGED'))")
+            .param("dog",dog).query(Boolean.class).single();
+        if(blocked)throw ManagementException.conflict("PUBLIC_SOURCE_NOT_ACTIVE","공공 데이터의 보호 상태를 확인한 뒤 공개해 주세요.");
+    }
 	public Dog updateDog(Dog current, DogFields values) {
 		int changed = dogValues(jdbc.sql("""
 				UPDATE shelter.dogs SET name=:name, sex=:sex, breed=:breed, birth_date=:birth,
