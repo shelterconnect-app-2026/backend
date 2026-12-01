@@ -23,7 +23,7 @@ public class PublicAnimalSyncScheduler {
             var work=store.claim();if(work==null)return;
             JsonNode record=null;String error=null;
             try {
-                record=client.lookup(work.animalId());
+                record=client.lookup(work.animalId(),work.happenedOn());
                 if(record!=null) {
                     String state=record.path("processState").asText();
                     if(!state.equals("보호중") && !state.equals("공고중") && !state.matches("종료\\([^()]{1,30}\\)"))

@@ -5,7 +5,8 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -20,9 +21,16 @@ public class PublicAnimalClient {
         "upKindCd","colorCd","age","weight","noticeNo","noticeSdt","noticeEdt","popfile1","popfile2",
         "processState","sexCd","neuterYn","specialMark","careRegNo","careNm","careTel","careAddr","orgNm","updTm");
     private final String key; private final JsonMapper json;
-    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
-        .followRedirects(HttpClient.Redirect.NEVER).build();
-    public PublicAnimalClient(@Value("${DATA_GO_KR_SERVICE_KEY:}") String key,JsonMapper json) { this.key=key;this.json=json; }
+    private final HttpClient http;
+    private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired
+    public PublicAnimalClient(@Value("${DATA_GO_KR_SERVICE_KEY:}") String key,JsonMapper json) {
+        this(key,json,HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER).build(),Clock.system(ZoneId.of("Asia/Seoul")));
+    }
+    PublicAnimalClient(String key,JsonMapper json,HttpClient http,Clock clock) {
+        this.key=key;this.json=json;this.http=http;this.clock=clock;
+    }
     public boolean configured() { return !key.isBlank(); }
     public JsonNode fetch(String animalId) {
         var record=lookup(animalId);
@@ -31,10 +39,34 @@ public class PublicAnimalClient {
     }
     /** null means a successful, explicitly empty exact-ID response; failures always throw. */
     public JsonNode lookup(String animalId) {
-        if(key.isBlank()) throw new ManagementException(503,"PUBLIC_SOURCE_NOT_CONFIGURED","공공 데이터 연결 설정이 필요해요.");
+        requireKey();
+        if(animalId==null || !animalId.matches("[0-9]{15}"))throw unknownDate();
+        // Initial registration has no saved record yet; the public animal number includes its year.
+        return lookupYear(animalId,Integer.parseInt(animalId.substring(6,10)));
+    }
+    /** Poll using the saved rescue date, not the API's implicit recent-date window. */
+    public JsonNode lookup(String animalId,String happenedOn) {
+        requireKey();
+        LocalDate happened;
+        try {
+            if(happenedOn==null || !happenedOn.matches("[0-9]{8}"))throw unknownDate();
+            happened=LocalDate.parse(happenedOn,DateTimeFormatter.BASIC_ISO_DATE);
+        } catch(RuntimeException invalid) {throw unknownDate();}
+        if(happened.isAfter(LocalDate.now(clock)))throw unknownDate();
+        return lookupYear(animalId,happened.getYear());
+    }
+    private void requireKey() {
+        if(key.isBlank())throw new ManagementException(503,"PUBLIC_SOURCE_NOT_CONFIGURED","공공 데이터 연결 설정이 필요해요.");
+    }
+    private JsonNode lookupYear(String animalId,int year) {
+        LocalDate today=LocalDate.now(clock);
+        if(animalId==null || !animalId.matches("[0-9]{15}") || year<1900 || year>today.getYear())throw unknownDate();
+        LocalDate start=LocalDate.of(year,1,1),end=LocalDate.of(year,12,31);
+        if(end.isAfter(today))end=today;
         try {
             String query="?serviceKey="+URLEncoder.encode(URLDecoder.decode(key,StandardCharsets.UTF_8),StandardCharsets.UTF_8)
-                +"&desertion_no="+animalId+"&pageNo=1&numOfRows=5&_type=json";
+                +"&desertion_no="+animalId+"&pageNo=1&numOfRows=5&_type=json"
+                +"&bgnde="+start.format(DateTimeFormatter.BASIC_ISO_DATE)+"&endde="+end.format(DateTimeFormatter.BASIC_ISO_DATE);
             var request=HttpRequest.newBuilder(URI.create(ENDPOINT+query)).timeout(Duration.ofSeconds(30)).GET().build();
             var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());
             try(var stream=response.body()) {
@@ -74,5 +106,6 @@ public class PublicAnimalClient {
         for(String field:FIELDS) if(match.has(field)) result.set(field,match.get(field));
         return result;
     }
+    private ManagementException unknownDate() {return new ManagementException(502,"PUBLIC_SOURCE_DATE_UNKNOWN","공공 동물의 구조 날짜를 확인해야 해요.");}
     private ManagementException unavailable() { return new ManagementException(502,"PUBLIC_SOURCE_UNAVAILABLE","공공 동물 정보를 확인하지 못했어요."); }
 }
