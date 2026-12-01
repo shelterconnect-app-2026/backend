@@ -31,7 +31,10 @@ public class PublicAnimalSyncStore {
             """).param("token",UUID.randomUUID()).query((rs,n)->new Work(rs.getObject(1,UUID.class),
                 rs.getString(2),rs.getString(3),rs.getObject(4,UUID.class),rs.getTimestamp(5).toInstant())).optional().orElse(null));
     }
-    public void finish(Work work,JsonNode record,String error,Instant checked) {
+    public void finish(Work work,JsonNode record,String error,Instant timestamp) {
+        // PostgreSQL timestamptz stores microseconds. Normalize before comparing the
+        // first absence with a later observation, including the exact 24-hour boundary.
+        final Instant checked=timestamp.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         tx.executeWithoutResult(status->{
             // Registration/management also lock dog before source: preserve that lock order.
             var dogs=jdbc.sql("SELECT is_public,archived_at FROM shelter.dogs WHERE id=:dog FOR UPDATE")

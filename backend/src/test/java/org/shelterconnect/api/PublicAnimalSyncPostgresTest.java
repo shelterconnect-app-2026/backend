@@ -16,7 +16,8 @@ import static org.assertj.core.api.Assertions.*;
 class PublicAnimalSyncPostgresTest {
     static JdbcTemplate jdbc;static PublicAnimalSyncStore store;static TransactionTemplate tx;
     UUID dog,shelter,user,session;String animal,care;
-    final Instant start=Instant.now().minus(Duration.ofDays(3));
+    // Always include sub-microsecond digits, even on macOS clocks that only return microseconds.
+    final Instant start=Instant.now().minus(Duration.ofDays(3)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusNanos(123456789);
     @BeforeAll static void setup() throws Exception {
         SchemaMigrationTest.migratePostgres();
         var ds=new DriverManagerDataSource(System.getenv("TEST_DB_URL"),System.getenv("TEST_DB_USERNAME"),System.getenv("TEST_DB_PASSWORD"));
