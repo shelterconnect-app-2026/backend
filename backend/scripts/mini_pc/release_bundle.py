@@ -2,7 +2,7 @@
 import argparse,hashlib,json,os,re,stat,zipfile
 from pathlib import Path,PurePosixPath
 
-REPOSITORY='HANN-Creator/shelter-connect'
+REPOSITORY='shelterconnect-app-2026/backend'
 CAPABILITY='windows-local-storage-v1'
 REQUIRED_CLASSES={'BOOT-INF/classes/org/shelterconnect/api/storage/LocalObjectStore.class',
  'BOOT-INF/classes/org/shelterconnect/api/photo/LocalPhotoStorage.class',
@@ -71,6 +71,8 @@ def require_tested_run(run,manifest):
     if run.get('conclusion')!='success' or run.get('event')!='push' or run.get('head_branch')!='main' or run.get('head_sha')!=manifest['commit'] or run.get('path')!='.github/workflows/backend.yml' or run.get('repository',{}).get('full_name')!=REPOSITORY:raise ValueError('Backend test run provenance mismatch.')
 
 def build(backend,output):
+    if os.environ.get('GITHUB_REPOSITORY',REPOSITORY)!=REPOSITORY:
+        raise ValueError('Release packaging is restricted to the organization backend repository.')
     backend=Path(backend).resolve();jar=backend/'build/libs/shelter-connect-api.jar'
     m={'format':1,'repository':REPOSITORY,'capability':CAPABILITY,'commit':os.environ['SOURCE_SHA'],
        'test_run_id':int(os.environ['TEST_RUN_ID']),'release_run_id':int(os.environ['RELEASE_RUN_ID']),
