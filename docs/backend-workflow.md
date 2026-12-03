@@ -334,3 +334,7 @@ B-114 운영 키 설정 전 실제 API에서 과거 보호 동물이 기간 미�
 ## B-116 조직 저장소 기준 자동 배포
 
 사용자 요청: 개인 백엔드 저장소를 참조하는 자동 배포를 조직의 `shelterconnect-app-2026/backend`로 통일하고 미니 PC의 실제 적용까지 확인한다. 브랜치 `backend/b-116-organization-deployment`. [전환·검증 기준](organization-deployment.md)에 따라 배포 묶음·CI 출처·GitHub App 대상 ID를 일치시키고, 조직 레포 한 곳의 읽기 권한과 기존 백업·복구를 유지한다. 완료 기준: 배포/인증 회귀와 CI 통과, squash merge, 실제 Ubuntu 설정 전환, 조직 main SHA 적용·공개 API/이미지·백업/배포 타이머 검증. API·DB·이미지 변경 없음. 연결된 Notion 도구 미제공으로 외부 카드·상태는 미동기화다.
+
+## B-117 공식 API 신규 강아지 자동 등록·생성
+
+[노션 카드](https://app.notion.com/p/42b5b2d1a55f813a85fbf22e8591bf33) · 브랜치 `backend/b-117-public-auto-generation`. [수집·대기열·운영 계약](public-animal-auto-import.md). 공개·승인된 실제 보호소의 신규 보호 동물을 기본 하루 10마리까지 접수하고 기존 등록·사진·행동·꼬리 제외 생성·승인 후 공개 경로를 이어 실행한다. V33에 커서·단계·lease·실패 이력을 보존하고 기존 등록/승인 이미지는 재생성하지 않는다. 서버 스위치와 DB 제어는 기본 OFF이며 실제 우분투 활성화·생성 결과는 PR과 노션에 따로 기록한다.

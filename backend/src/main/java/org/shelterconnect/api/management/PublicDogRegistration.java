@@ -1,6 +1,7 @@
 package org.shelterconnect.api.management;
 
 import java.util.UUID;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,17 @@ public class PublicDogRegistration {
     }
 
     public Dog create(UUID subject,JsonNode body) {
+        return create(subject,body,null);
+    }
+
+    /** Internal importer entry: HTTP was completed before the caller's short transaction. */
+    public Dog createVerified(UUID subject,JsonNode body,JsonNode verified) {
+        if(verified==null || !Objects.equals(animalId(body),verified.path("desertionNo").asText()))
+            throw ManagementException.invalid("공공 동물 원본이 일치하지 않아요.");
+        return create(subject,body,verified);
+    }
+
+    private Dog create(UUID subject,JsonNode body,JsonNode verified) {
         if(body==null || !body.isObject())throw ManagementException.invalid("JSON 객체를 보내 주세요.");
         String animal=animalId(body);
         ObjectNode normalized=((ObjectNode)body).deepCopy();normalized.remove("publicAnimalId");
@@ -58,7 +70,7 @@ public class PublicDogRegistration {
         if(animal!=null && fields.isPublic())
             throw ManagementException.conflict("PUBLIC_SOURCE_PRIVATE_REQUIRED","공공 동물은 비공개로 먼저 등록해 주세요.");
         // No row or paid generation is created when government lookup fails.
-        JsonNode record=animal==null?null:sources.fetch(animal);
+        JsonNode record=animal==null?null:verified==null?sources.fetch(animal):verified;
         try {
             return transaction.execute(status->{
                 access.requireShelterForWrite(subject,scope);

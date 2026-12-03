@@ -8,6 +8,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.Set;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.HashSet;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -32,6 +35,57 @@ public class PublicAnimalClient {
         this.key=key;this.json=json;this.http=http;this.clock=clock;
     }
     public boolean configured() { return !key.isBlank(); }
+    public record Page(List<JsonNode> records,boolean more) {}
+    /** A bounded page from an explicitly approved shelter, with a pinned date window. */
+    public Page discover(String care,LocalDate start,LocalDate end,int page) {
+        requireKey();
+        if(care==null || !care.matches("[0-9]{15}") || start==null || end==null || start.isAfter(end)
+            || end.isAfter(LocalDate.now(clock)) || start.isBefore(end.minusDays(31)) || page<1 || page>100)
+            throw unavailable();
+        String query="?serviceKey="+URLEncoder.encode(URLDecoder.decode(key,StandardCharsets.UTF_8),StandardCharsets.UTF_8)
+            +"&upkind=417000&state=protect&care_reg_no="+care+"&pageNo="+page+"&numOfRows=20&_type=json"
+            +"&bgnde="+start.format(DateTimeFormatter.BASIC_ISO_DATE)+"&endde="+end.format(DateTimeFormatter.BASIC_ISO_DATE);
+        try {
+            var request=HttpRequest.newBuilder(URI.create(ENDPOINT+query)).timeout(Duration.ofSeconds(30)).GET().build();
+            var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());
+            try(var stream=response.body()) {
+                byte[] bytes=stream.readNBytes(262145);
+                if(response.statusCode()!=200 || bytes.length>262144)throw unavailable();
+                return parsePage(care,start,end,page,json.readTree(bytes));
+            }
+        } catch(InterruptedException interrupted) {Thread.currentThread().interrupt();throw unavailable();}
+        catch(Exception failure) {throw unavailable();}
+    }
+    Page parsePage(String care,LocalDate start,LocalDate end,int page,JsonNode payload) {
+        var body=payload.at("/response/body");
+        if(!"00".equals(payload.at("/response/header/resultCode").asText()) || !body.path("totalCount").isIntegralNumber()
+            || body.path("totalCount").asInt()<0 || body.path("pageNo").asInt()!=page || body.path("numOfRows").asInt()!=20)
+            throw unavailable();
+        int total=body.path("totalCount").asInt();
+        var items=body.path("items").path("item");
+        var container=body.path("items");
+        boolean empty=container.isNull() || container.isString() && container.asText().isBlank()
+            || container.isObject() && (container.isEmpty() || container.size()==1 && items.isArray() && items.isEmpty());
+        if(total==0 && empty)return new Page(List.of(),false);
+        if(items.isObject())items=json.createArrayNode().add(items);
+        if(!items.isArray() || items.isEmpty() || items.size()>20 || total<(page-1)*20+items.size())throw unavailable();
+        var rows=new ArrayList<JsonNode>();var ids=new HashSet<String>();
+        for(var item:items) {
+            String id=item.path("desertionNo").asText();
+            if(!id.matches("[0-9]{15}") || !ids.add(id) || !care.equals(item.path("careRegNo").asText())
+                || !"417000".equals(item.path("upKindCd").asText()))throw unavailable();
+            LocalDate date;
+            try {date=LocalDate.parse(item.path("happenDt").asText(),DateTimeFormatter.BASIC_ISO_DATE);}
+            catch(RuntimeException invalid) {throw unavailable();}
+            if(date.isBefore(start) || date.isAfter(end))throw unavailable();
+            if(!Set.of("보호중","공고중").contains(item.path("processState").asText()))continue;
+            var row=json.createObjectNode();for(String field:FIELDS)if(item.has(field))row.set(field,item.get(field));
+            rows.add(row);
+        }
+        boolean more=page*20<total;
+        if(more && (items.size()!=20 || page>=100))throw unavailable();
+        return new Page(List.copyOf(rows),more);
+    }
     public JsonNode fetch(String animalId) {
         var record=lookup(animalId);
         if(record==null) throw unavailable();

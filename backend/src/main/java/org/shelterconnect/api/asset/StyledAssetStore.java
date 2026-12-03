@@ -952,7 +952,25 @@ public class StyledAssetStore {
         }
         return w.get();
     }
-    @Transactional public boolean authorized(Work w) { return owned(w) && validOrCancel(w.id()); }
+    @Transactional public boolean authorized(Work w) {
+        if(!owned(w) || !validOrCancel(w.id()))return false;
+        // A withdrawn/ended automatic import may finish polling an already paid receipt,
+        // but cannot submit another sprite or photo analysis. Ordinary staff jobs are unchanged.
+        if(w.status().equals("PENDING") && jdbc.sql("""
+            SELECT EXISTS(SELECT 1 FROM shelter.public_import_items i
+              JOIN shelter.dogs d ON d.id=i.dog_id JOIN shelter.shelters s ON s.id=d.shelter_id
+              JOIN shelter.public_animal_sources a ON a.dog_id=d.id
+              CROSS JOIN shelter.public_import_control c
+              WHERE i.job_id=:id AND (i.stage<>'QUEUED' OR NOT c.enabled OR c.permission_id<>i.permission_id
+                OR d.archived_at IS NOT NULL OR d.is_public OR d.adoption_status<>'PAUSED'
+                OR d.updated_at<>CAST(i.checkpoint->>'registeredVersion' AS timestamptz)
+                OR NOT s.is_public OR s.approval_status<>'APPROVED'
+                OR a.sync_status IN ('ENDED','MISSING','SHELTER_CHANGED')))
+            """).param("id",w.id()).query(Boolean.class).single()) {
+            fail(w,false,"IMPORT_SOURCE_NOT_ACTIVE");return false;
+        }
+        return true;
+    }
     /** Explicitly retry only an interrupted, unobserved photo analysis before any sprite purchase. */
     @Transactional public Job resumePhotoAnalysis(UUID subject,UUID dog,UUID id,JsonNode body) {
         var actor=access.requireDogForWrite(subject,dog);properties.requireEnabled();

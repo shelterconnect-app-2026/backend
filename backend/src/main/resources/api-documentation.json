@@ -3568,6 +3568,96 @@
       "type": "string",
       "format": "binary",
       "description": "서버가 발급한 유효한 서명 URL로만 읽는 저장소 원본 바이트"
+    },
+    "PublicImportStatusEnvelope": {
+      "type": "object",
+      "required": [
+        "data"
+      ],
+      "properties": {
+        "data": {
+          "type": "object",
+          "required": [
+            "switchEnabled",
+            "queue"
+          ],
+          "properties": {
+            "switchEnabled": {
+              "type": "boolean"
+            },
+            "queue": {
+              "type": "object",
+              "properties": {
+                "control": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "dailyLimit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50
+                    },
+                    "lastScanAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "nextScanAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "lastError": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                },
+                "stages": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "recent": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "animal_id": {
+                        "type": "string"
+                      },
+                      "stage": {
+                        "type": "string"
+                      },
+                      "dog_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "job_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "failure_code": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "updated_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "operations": {
@@ -5648,6 +5738,18 @@
       "stringPathParameters": {
         "objectId": "서버가 반환한 불투명한 64자리 소문자 16진수 ID. UUID나 파일 경로가 아닙니다."
       }
+    },
+    "GET /v1/operations/public-import": {
+      "summary": "공공 강아지 자동 등록·생성 상태",
+      "description": "OPERATOR 전용 읽기 API. 서버 스위치, DB 활성화/하루 신규 한도, 단계별 건수, 최근 20건의 실패 코드를 반환한다. 원본 URL·키·이미지·내부 검수 원문은 포함하지 않는다. 이 조회가 생성이나 재시도를 실행하지 않는다.",
+      "tag": "운영",
+      "success": [
+        "200"
+      ],
+      "errors": [
+        "503"
+      ],
+      "responseSchema": "PublicImportStatusEnvelope"
     }
   }
 }
