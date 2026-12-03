@@ -39,7 +39,7 @@ class ApiDocumentationTest {
             for(String path:mapping.getPatternValues()) if(path.startsWith("/v1/"))
                 for(var method:mapping.getMethodsCondition().getMethods()) actual.add(method+" "+path.replace("{*file}","{file}"));
         });
-        assertThat(documented).containsExactlyElementsOf(actual).hasSize(113);
+        assertThat(documented).containsExactlyElementsOf(actual).hasSize(114);
         assertThat(root.path("paths").has("/v1/storage/objects/{objectId}")).isFalse();
         assertThat(root.at("/servers/0/url").asText()).isEqualTo("/");
         assertThat(root.at("/components/securitySchemes/supabaseBearer/scheme").asText()).isEqualTo("bearer");

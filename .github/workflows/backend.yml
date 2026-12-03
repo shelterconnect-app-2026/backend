@@ -66,6 +66,8 @@ jobs:
         run: /tmp/shelter-motion-venv/bin/python -m unittest discover -s motion-tests -p 'test_*.py'
       - name: Test mini PC release verification
         run: python3 -m unittest discover -s scripts/mini_pc -p 'test_*.py'
+      - name: Test automatic import activation safeguards
+        run: python3 -m unittest discover -s scripts/public_import -p 'test_*.py'
       - name: Test and build against PostgreSQL
         run: ./gradlew --no-daemon clean build integrationTest
       - name: Verify grouped migration rollback against isolated PostgreSQL

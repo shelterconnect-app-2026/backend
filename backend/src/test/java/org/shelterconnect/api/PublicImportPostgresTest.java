@@ -1,0 +1,194 @@
+package org.shelterconnect.api;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.time.*;
+import java.util.*;
+import javax.imageio.ImageIO;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.shelterconnect.api.asset.*;
+import org.shelterconnect.api.auth.*;
+import org.shelterconnect.api.behavior.BehaviorSuggestionProvider;
+import org.shelterconnect.api.importing.*;
+import org.shelterconnect.api.management.PublicAnimalClient;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@Tag("postgres")
+@org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+@SpringBootTest(properties={"app.assets.enabled=true","app.assets.api-key=test-key","app.assets.storage-secret=sb_secret_testing",
+    "app.ai.enabled=true","app.ai.api-key=test-key","app.assets.visual-warnings-only=true","app.public-sync.enabled=false"})
+@ActiveProfiles("test") @Import(JwtTestConfiguration.class)
+class PublicImportPostgresTest {
+    @Autowired org.springframework.test.web.servlet.MockMvc mvc;@Autowired org.springframework.transaction.PlatformTransactionManager transactions;@Autowired JdbcTemplate jdbc;@Autowired JsonMapper json;@Autowired JwtTestSupport tokens;
+    @Autowired org.shelterconnect.api.behavior.BehaviorSuggestionRunner behaviorRunner;@Autowired StyledAssetWorker assetWorker;@Autowired PublicImportStore store;@Autowired PublicImportWorker worker;@Autowired StyledAssetStore assets;
+    @MockitoBean PublicAnimalClient government;@MockitoBean PublicImportPhotoClient photoClient;
+    @MockitoBean PhotoAppearanceProvider appearance;@MockitoBean AssetStorage storage;@MockitoBean BehaviorSuggestionProvider suggestions;
+    UUID actor,subject,scope,shelter,permission;String care,animal;ObjectNode record;
+    @BeforeAll static void migrate() throws Exception {SchemaMigrationTest.migratePostgres();}
+    @BeforeEach void setup() throws Exception {
+        actor=UUID.randomUUID();subject=UUID.randomUUID();scope=UUID.randomUUID();shelter=UUID.randomUUID();permission=UUID.randomUUID();
+        care=PublicRegistrationPostgresTest.number();animal=PublicRegistrationPostgresTest.number();
+        jdbc.update("INSERT INTO shelter.app_users(id,display_name,auth_provider,auth_subject) VALUES (?,'자동화 테스트 담당자',?,?)",actor,tokens.properties.providerKey(),subject.toString());
+        jdbc.update("INSERT INTO shelter.shelters(id,name,region,approval_status,reviewed_by,reviewed_at,is_public) VALUES (?,'관리 범위','test','APPROVED',?,now(),false)",scope,actor);
+        jdbc.update("INSERT INTO shelter.shelters(id,name,region,approval_status,reviewed_by,reviewed_at,is_public,public_care_reg_no) VALUES (?,'실제 보호소','test','APPROVED',?,now(),true,?)",shelter,actor,care);
+        jdbc.update("INSERT INTO shelter.shelter_memberships(user_id,shelter_id,role,status) VALUES (?,?,'STAFF','ACTIVE')",actor,scope);
+        jdbc.update("INSERT INTO shelter.asset_source_permissions(id,shelter_id,source_key,source_kind,permission_note,derivatives_allowed,pixellab_allowed,auto_generate,recorded_by) VALUES (?,?,'public-api-auto-v1','SHELTER','운영자 자동 수집 허가',true,true,false,?)",permission,scope,actor);
+        jdbc.update("UPDATE shelter.public_import_control SET enabled=true,permission_id=?,daily_limit=10,lease_token=NULL,lease_until=NULL,care_cursor=?,page_no=1,next_scan_at=now(),last_error=NULL",permission,care);
+        record=json.createObjectNode().put("desertionNo",animal).put("upKindCd","417000").put("careRegNo",care).put("careNm","실제 보호소")
+            .put("careAddr","강원특별자치도 춘천시 테스트 주소").put("orgNm","강원특별자치도 춘천시").put("careTel","033-000-0000")
+            .put("happenDt",LocalDate.now(ZoneId.of("Asia/Seoul")).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE))
+            .put("processState","보호중").put("popfile1","https://openapi.animal.go.kr/photo.jpg").put("specialMark","사나움").put("kindNm","[개] 믹스견");
+        when(government.configured()).thenReturn(true);when(government.fetch(animal)).thenReturn(record);
+        when(government.discover(eq(care),any(),any(),eq(1))).thenReturn(new PublicAnimalClient.Page(List.of(record),false));
+        var image=new BufferedImage(32,32,BufferedImage.TYPE_INT_RGB);var bytes=new ByteArrayOutputStream();ImageIO.write(image,"png",bytes);
+        when(photoClient.fetch(anyString())).thenReturn(bytes.toByteArray());
+        when(suggestions.suggest(anyList())).thenAnswer(inv->{
+            var observations=(List<BehaviorSuggestionProvider.Observation>)inv.getArgument(0);
+            return json.valueToTree(Map.of("traits",List.of(Map.of("code","AGGRESSIVE","observationId",observations.getFirst().id(),"quote","사나움"))));
+        });
+    }
+    @AfterEach void cleanup() {
+        jdbc.update("UPDATE shelter.public_import_control SET enabled=false,permission_id=NULL,lease_token=NULL,lease_until=NULL");
+        jdbc.update("DELETE FROM shelter.public_import_events WHERE animal_id IN (SELECT animal_id FROM shelter.public_import_items WHERE permission_id=?)",permission);
+        jdbc.update("DELETE FROM shelter.public_import_items WHERE permission_id=?",permission);
+        var dogs=jdbc.queryForList("SELECT id FROM shelter.dogs WHERE coalesce(management_shelter_id,shelter_id)=?",UUID.class,scope);
+        for(UUID dog:dogs) {
+            jdbc.update("DELETE FROM shelter.styled_asset_steps WHERE job_id IN (SELECT id FROM shelter.asset_jobs WHERE dog_id=?)",dog);
+            jdbc.update("DELETE FROM shelter.asset_jobs WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.behavior_suggestions WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.dog_behavior_profiles WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.dog_observations WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.asset_photo_sources WHERE photo_id IN (SELECT id FROM shelter.dog_photos WHERE dog_id=?)",dog);
+            jdbc.update("DELETE FROM shelter.photo_upload_requests WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.dog_photos WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.public_animal_sync_events WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.public_animal_sources WHERE dog_id=?",dog);
+            jdbc.update("DELETE FROM shelter.dogs WHERE id=?",dog);
+        }
+        jdbc.update("DELETE FROM shelter.asset_source_permissions WHERE id=?",permission);
+        jdbc.update("DELETE FROM shelter.shelter_memberships WHERE user_id=?",actor);
+        jdbc.update("DELETE FROM shelter.shelters WHERE id IN (?,?)",scope,shelter);
+        jdbc.update("DELETE FROM shelter.app_users WHERE id=?",actor);
+    }
+    void due(){jdbc.update("UPDATE shelter.public_import_items SET next_run_at=now() WHERE permission_id=?",permission);}
+    void tick(){due();worker.tick();}
+    String stage(){return jdbc.queryForObject("SELECT stage FROM shelter.public_import_items WHERE animal_id=?",String.class,animal);}
+    UUID dog(){return jdbc.queryForObject("SELECT dog_id FROM shelter.public_import_items WHERE animal_id=?",UUID.class,animal);}
+    @Test void onlyOperatorsCanReadTheImportStatus() throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v1/operations/public-import"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v1/operations/public-import").header("Authorization","Bearer "+tokens.token(subject)))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+        jdbc.update("UPDATE shelter.app_users SET role='OPERATOR' WHERE id=?",actor);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v1/operations/public-import").header("Authorization","Bearer "+tokens.token(subject)))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.control.dailyLimit").value(10));
+    }
+    @Test void newSourceRunsThroughRealRegistrationPhotoEvidenceBehaviorAndOneNoTailJob() {
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
+            jdbc.execute("SET LOCAL ROLE shelter_runtime");
+            for(int i=0;i<7;i++)tick();
+        });
+        assertThat(stage()).isEqualTo("QUEUED");
+        UUID dog=dog();assertThat(jdbc.queryForObject("SELECT shelter_id FROM shelter.dogs WHERE id=?",UUID.class,dog)).isEqualTo(shelter);
+        assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog)).isFalse();
+        UUID job=jdbc.queryForObject("SELECT job_id FROM shelter.public_import_items WHERE animal_id=?",UUID.class,animal);
+        var pack=assets.read(subject,dog,job);
+        assertThat(pack.actionPlan()).contains("GROWL").doesNotContain("TAIL_WAG");
+        assertThat(pack.qualityPolicy().path("visualWarnings").asText()).isEqualTo("visual-warnings-v1");
+        assertThat(pack.steps()).hasSize(17);
+        tick();tick();verify(suggestions,times(1)).suggest(anyList());verify(storage,times(1)).putPhoto(eq(dog),anyString(),any());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.asset_jobs WHERE dog_id=?",Integer.class,dog)).isEqualTo(1);
+    }
+    void queued() {for(int i=0;i<7;i++)tick();assertThat(stage()).isEqualTo("QUEUED");}
+    void approvedFixture() {
+        jdbc.update("UPDATE shelter.styled_asset_steps SET status='SUCCEEDED',result='{}'::jsonb WHERE job_id=(SELECT job_id FROM shelter.public_import_items WHERE animal_id=?)",animal);
+        jdbc.update("UPDATE shelter.asset_jobs SET status='APPROVED',reviewed_by=?,reviewed_at=now() WHERE id=(SELECT job_id FROM shelter.public_import_items WHERE animal_id=?)",actor,animal);
+        jdbc.update("UPDATE shelter.public_animal_sources SET sync_status='ACTIVE',checked_at=now(),last_error=NULL WHERE dog_id=?",dog());
+    }
+    @Test void publicationRequiresAnApprovedCompletePackFreshProtectionAndAnUneditedDog() {
+        queued();approvedFixture();
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
+            jdbc.execute("SET LOCAL ROLE shelter_runtime");tick();
+        });
+        assertThat(stage()).isEqualTo("PUBLISHED");
+        assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog())).isTrue();
+        assertThat(jdbc.queryForObject("SELECT adoption_status FROM shelter.dogs WHERE id=?",String.class,dog())).isEqualTo("AVAILABLE");
+    }
+    @Test void manualChangesPreventAutomaticPublication() {
+        queued();approvedFixture();jdbc.update("UPDATE shelter.dogs SET name='운영자가 수정한 이름' WHERE id=?",dog());tick();
+        assertThat(stage()).isEqualTo("SKIPPED");
+        assertThat(jdbc.queryForObject("SELECT failure_code FROM shelter.public_import_items WHERE animal_id=?",String.class,animal)).isEqualTo("IMPORT_DOG_OR_SOURCE_CHANGED");
+        assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog())).isFalse();
+    }
+    @Test void protectionEndingStopsFurtherPhotoOrSpritePurchasesAndRetainsTheJob() {
+        queued();jdbc.update("UPDATE shelter.public_animal_sources SET sync_status='ENDED' WHERE dog_id=?",dog());assetWorker.tick();
+        assertThat(jdbc.queryForObject("SELECT status FROM shelter.asset_jobs WHERE dog_id=?",String.class,dog())).isEqualTo("FAILED");
+        verifyNoInteractions(appearance);assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.styled_asset_steps WHERE job_id=(SELECT job_id FROM shelter.public_import_items WHERE animal_id=?)",Integer.class,animal)).isEqualTo(17);
+    }
+    @Test void restartAfterPaidBehaviorCompletionReusesTheSameResponseAndObservation() {
+        for(int i=0;i<4;i++)tick();assertThat(stage()).isEqualTo("OBSERVED");
+        var checkpoint=json.readTree(jdbc.queryForObject("SELECT checkpoint::text FROM shelter.public_import_items WHERE animal_id=?",String.class,animal));
+        UUID request=UUID.nameUUIDFromBytes(("public-api-auto-v1:"+animal+":behavior").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var body=json.createObjectNode().put("clientRequestId",request.toString()).put("expectedRevision",0);
+        body.putArray("evidenceObservationIds").add(checkpoint.path("observationId").asText());
+        // Provider reply was committed, then the process ended before the importer confirmed/checkpointed it.
+        assertThat(behaviorRunner.suggest(subject,dog(),body).status()).isEqualTo("COMPLETED");
+        tick();assertThat(stage()).isEqualTo("BEHAVIOR_READY");verify(suggestions,times(1)).suggest(anyList());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.dog_observations WHERE dog_id=?",Integer.class,dog())).isEqualTo(1);
+    }
+    @Test void repeatedDiscoveryLeaseExpiryAndDailyAdmissionCapCannotDuplicateOrOverspend() {
+        var w=store.claim();assertThat(w).isNotNull();assertThat(store.claim()).isNull();
+        var scan=store.scan(w);store.admit(w,scan,new PublicAnimalClient.Page(List.of(record),false));
+        store.admit(w,scan,new PublicAnimalClient.Page(List.of(record),false));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.public_import_items WHERE permission_id=?",Integer.class,permission)).isEqualTo(1);
+        jdbc.update("UPDATE shelter.public_import_control SET daily_limit=1,lease_until=now()-interval '1 second'");
+        var second=store.claim();assertThat(second).isNotNull();
+        assertThatThrownBy(()->store.checkpoint(w,"FAILED",json.createObjectNode(),null,null,"IMPORT_TEST",0)).hasMessage("IMPORT_LEASE_LOST");
+        assertThat(store.scan(second)).isNull();store.release(second.token());
+    }
+    @Test void anIdenticalSubjectFromAnOldAuthenticationIssuerCannotAuthorizeAutomaticImports() {
+        jdbc.update("UPDATE shelter.app_users SET auth_provider='sb:old-provider' WHERE id=?",actor);
+        assertThat(store.claim()).isNull();
+        assertThat(jdbc.queryForObject("SELECT last_error FROM shelter.public_import_control",String.class)).isEqualTo("IMPORT_PERMISSION_REQUIRED");
+        verifyNoInteractions(suggestions,photoClient,storage);
+    }
+    @Test void interruptedGovernmentPaginationRestartsTheShelterPageWithoutAdvancingPastAnimals() {
+        var w=store.claim();jdbc.update("UPDATE shelter.public_import_control SET page_no=3");
+        store.controlError(w.token(),"IMPORT_SOURCE_UNAVAILABLE");store.release(w.token());
+        assertThat(jdbc.queryForObject("SELECT page_no FROM shelter.public_import_control",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT care_cursor FROM shelter.public_import_control",String.class)).isEqualTo(care);
+        assertThat(jdbc.queryForObject("SELECT next_scan_at>now() FROM shelter.public_import_control",Boolean.class)).isTrue();
+    }
+    @Test void endedOrUnapprovedSheltersAndRevokedPermissionsCannotReachPaidGeneration() {
+        tick();record.put("processState","종료(입양)");tick();
+        assertThat(stage()).isEqualTo("SKIPPED");verifyNoInteractions(suggestions,photoClient,storage);
+        assertThat(dog()).isNull();
+        jdbc.update("UPDATE shelter.asset_source_permissions SET revoked_at=now() WHERE id=?",permission);
+        assertThat(store.claim()).isNull();
+        assertThat(jdbc.queryForObject("SELECT last_error FROM shelter.public_import_control",String.class)).isEqualTo("IMPORT_PERMISSION_REQUIRED");
+    }
+    @Test void failedPaidBehaviorIsRecordedAndNeverRetriedAutomatically() {
+        doThrow(new RuntimeException("Ambiguous network failure")).when(suggestions).suggest(anyList());
+        for(int i=0;i<6;i++)tick();
+        assertThat(stage()).isEqualTo("FAILED");tick();tick();verify(suggestions,times(1)).suggest(anyList());
+        assertThat(jdbc.queryForObject("SELECT failure_code FROM shelter.behavior_suggestions WHERE dog_id=?",String.class,dog())).isEqualTo("SUGGESTION_INTERRUPTED");
+    }
+    @Test void atomicStageFailureRollsBackBothRegistrationAndCheckpoint() {
+        tick();var w=store.claim();
+        assertThatThrownBy(()->store.atomic(w,()->{
+            jdbc.update("UPDATE shelter.public_import_items SET stage='REGISTERED' WHERE animal_id=?",animal);
+            store.checkpoint(w,"REGISTERED",json.createObjectNode(),null,null,null,0);return true;
+        })).hasMessage("IMPORT_CHECKPOINT_CHANGED");
+        assertThat(stage()).isEqualTo("DISCOVERED");store.release(w.token());
+    }
+}
