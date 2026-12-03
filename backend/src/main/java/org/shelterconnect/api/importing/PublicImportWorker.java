@@ -101,23 +101,24 @@ public class PublicImportWorker {
                 var record=source(w);
                 if(!sameActive(w,record)){save(w,"SKIPPED",data,"IMPORT_SOURCE_NOT_ACTIVE");return;}
                 store.atomic(w,()->{
-                    var job=assets.request(w.subject(),w.dog(),json.createObjectNode().put("photoId",data.path("photoId").asText()));
+                    var job=assets.requestImmediatePublication(w.subject(),w.dog(),json.createObjectNode().put("photoId",data.path("photoId").asText()));
                     if(job.actionPlan().contains("TAIL_WAG") || !"visual-warnings-v1".equals(job.qualityPolicy().path("visualWarnings").asText()))
                         throw new IllegalStateException("IMPORT_POLICY_MISMATCH");
                     store.checkpoint(w,"QUEUED",data,w.dog(),job.id(),null,30);return true;
                 });
             }
             case "QUEUED" -> {
-                var job=assets.read(w.subject(),w.dog(),w.job());
-                if(Set.of("FAILED","OUTCOME_UNKNOWN","CANCELLED","REJECTED","REVIEW","SEED_REVIEW").contains(job.status())) {
+                var job=assets.completedForPublication(w.subject(),w.dog(),w.job());
+                if(job==null){waitFor(w,data);return;}
+                if(Set.of("FAILED","OUTCOME_UNKNOWN","CANCELLED","REJECTED","SEED_REVIEW").contains(job.status())) {
                     save(w,"FAILED",data,"IMPORT_ASSET_"+safeCode(job.failureCode()==null?job.status():job.failureCode()));
                     if(Set.of("PIXELLAB_HTTP_401","PIXELLAB_HTTP_402","PIXELLAB_HTTP_403","PIXELLAB_HTTP_429").contains(Objects.toString(job.failureCode(),"")))
                         store.pause(w.token(),"IMPORT_PROVIDER_ACCESS_OR_LIMIT");
                     else if("OUTCOME_UNKNOWN".equals(job.status()))store.pause(w.token(),"IMPORT_PROVIDER_OUTCOME_UNKNOWN");
                     return;
                 }
-                if(!"APPROVED".equals(job.status())){waitFor(w,data);return;}
-                if(!job.complete() || job.actionPlan().contains("TAIL_WAG"))throw new IllegalStateException("IMPORT_PACK_INCOMPLETE");
+                if(!job.complete()){waitFor(w,data);return;}
+                if(job.actionPlan().contains("TAIL_WAG"))throw new IllegalStateException("IMPORT_PACK_INCOMPLETE");
                 var record=source(w);
                 if(!sameActive(w,record)){save(w,"SKIPPED",data,"IMPORT_SOURCE_NOT_ACTIVE");return;}
                 store.atomic(w,()->{
@@ -126,6 +127,9 @@ public class PublicImportWorker {
                     if(dog.isPublic() || !"PAUSED".equals(dog.adoptionStatus()) || !dog.updatedAt().toString().equals(data.path("registeredVersion").asText()))
                         throw new IllegalStateException("IMPORT_DOG_EDITED");
                     store.requirePublishableSource(w);
+                    var current=assets.completedForPublication(w.subject(),w.dog(),w.job());
+                    if(current==null || !current.complete() || Set.of("FAILED","OUTCOME_UNKNOWN","CANCELLED","REJECTED","SEED_REVIEW").contains(current.status()))
+                        throw new IllegalStateException("IMPORT_GENERATED_FILES_CHANGED");
                     dogs.updateDog(w.subject(),w.dog().toString(),json.createObjectNode().put("expectedUpdatedAt",dog.updatedAt().toString())
                         .put("isPublic",true).put("adoptionStatus","AVAILABLE"));
                     save(w,"PUBLISHED",data,null);return true;

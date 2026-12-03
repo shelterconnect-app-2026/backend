@@ -91,7 +91,9 @@ class PublicImportPostgresTest {
         jdbc.update("UPDATE shelter.app_users SET role='OPERATOR' WHERE id=?",actor);
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v1/operations/public-import").header("Authorization","Bearer "+tokens.token(subject)))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
-            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.control.dailyLimit").value(10));
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.control.dailyLimit").value(10))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.publicationMode").value("GENERATION_COMPLETE"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.approvalRequired").value(false));
     }
     @Test void newSourceRunsThroughRealRegistrationPhotoEvidenceBehaviorAndOneNoTailJob() {
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
@@ -105,6 +107,7 @@ class PublicImportPostgresTest {
         var pack=assets.read(subject,dog,job);
         assertThat(pack.actionPlan()).contains("GROWL").doesNotContain("TAIL_WAG");
         assertThat(pack.qualityPolicy().path("visualWarnings").asText()).isEqualTo("visual-warnings-v1");
+        assertThat(pack.qualityPolicy().path("publicationMode").asText()).isEqualTo("generation-complete-v1");
         assertThat(pack.steps()).hasSize(17);
         tick();tick();verify(suggestions,times(1)).suggest(anyList());verify(storage,times(1)).putPhoto(eq(dog),anyString(),any());
         assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.asset_jobs WHERE dog_id=?",Integer.class,dog)).isEqualTo(1);
@@ -115,7 +118,7 @@ class PublicImportPostgresTest {
         jdbc.update("UPDATE shelter.asset_jobs SET status='APPROVED',reviewed_by=?,reviewed_at=now() WHERE id=(SELECT job_id FROM shelter.public_import_items WHERE animal_id=?)",actor,animal);
         jdbc.update("UPDATE shelter.public_animal_sources SET sync_status='ACTIVE',checked_at=now(),last_error=NULL WHERE dog_id=?",dog());
     }
-    @Test void publicationRequiresAnApprovedCompletePackFreshProtectionAndAnUneditedDog() {
+    @Test void previouslyPlayablePackRemainsCompatibleWithPublication() {
         queued();approvedFixture();
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
             jdbc.execute("SET LOCAL ROLE shelter_runtime");tick();
@@ -123,6 +126,72 @@ class PublicImportPostgresTest {
         assertThat(stage()).isEqualTo("PUBLISHED");
         assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog())).isTrue();
         assertThat(jdbc.queryForObject("SELECT adoption_status FROM shelter.dogs WHERE id=?",String.class,dog())).isEqualTo("AVAILABLE");
+    }
+    void generatedFixture() {
+        UUID job=jdbc.queryForObject("SELECT job_id FROM shelter.public_import_items WHERE animal_id=?",UUID.class,animal);
+        var original=assets.read(subject,dog(),job);String sha="b".repeat(64),prefix=dog()+"/"+job+"/native-32/";
+        jdbc.update("UPDATE shelter.asset_jobs SET quality_policy=quality_policy || jsonb_build_object('photoPreparation',jsonb_build_object('status','READY','photoSha256',?)) WHERE id=?",sha,job);
+        var base=json.createObjectNode();var keys=base.putObject("keys");var hashes=base.putObject("hashes");
+        for(String d:List.of("south","north","east","west")){keys.put(d,prefix+"directions/"+d+".png");hashes.put(d,sha);}
+        for(var step:original.steps()) {
+            var result=base;
+            if(!step.action().equals("BASE")) {
+                result=json.createObjectNode().put("key",prefix+"sheets/"+step.label()+".png").put("sha256",sha).put("frameSize",40).put("frameCount",9).put("motionSeedSha256",sha);
+                var frames=result.putArray("frameHashes");for(int i=0;i<9;i++)frames.add(sha);
+            }
+            jdbc.update("UPDATE shelter.styled_asset_steps SET status='SUCCEEDED',result=CAST(? AS jsonb),quality_report=NULL WHERE job_id=? AND label=?",result.toString(),job,step.label());
+        }
+        jdbc.update("UPDATE shelter.asset_jobs SET status='REVIEW',reviewed_by=NULL,reviewed_at=NULL,quality_approval=NULL,seed_review=NULL WHERE id=?",job);
+        jdbc.update("UPDATE shelter.public_animal_sources SET sync_status='ACTIVE',checked_at=now(),last_error=NULL WHERE dog_id=?",dog());
+    }
+    @Test void completionPublishesWithoutAnyHumanOrAiApprovalAndPreservesWarnings() throws Exception {
+        queued();generatedFixture();
+        UUID job=jdbc.queryForObject("SELECT job_id FROM shelter.public_import_items WHERE animal_id=?",UUID.class,animal);
+        jdbc.update("UPDATE shelter.styled_asset_steps SET quality_report='{\"reviewStatus\":\"UNAVAILABLE\",\"qualityWarnings\":[{\"code\":\"OBSERVATION_UNCERTAIN\"}]}'::jsonb WHERE job_id=? AND action='BASE'",job);
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
+            jdbc.execute("SET LOCAL ROLE shelter_runtime");tick();
+        });
+        assertThat(stage()).isEqualTo("PUBLISHED");
+        var delivered=assets.read(subject,dog(),job);
+        assertThat(delivered.qualityApproval().path("approvalBasis").asText()).isEqualTo("GENERATION_COMPLETE_ONLY");
+        assertThat(delivered.qualityApproval().path("approvalRequired").asBoolean(true)).isFalse();
+        assertThat(delivered.seedReview().path("approvalRequired").asBoolean(true)).isFalse();
+        assertThat(delivered.steps().getFirst().qualityReport().path("reviewStatus").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(jdbc.queryForObject("SELECT reviewed_by IS NULL FROM shelter.asset_jobs WHERE id=?",Boolean.class,job)).isTrue();
+        when(storage.sign(anyList())).thenAnswer(inv->{
+            var links=new LinkedHashMap<String,String>();for(String key:(List<String>)inv.getArgument(0))links.put(key,"https://assets.example.invalid/"+key);return links;
+        });
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v1/dogs/"+dog()+"/assets?atlas=false"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.mapDirections.DOWN.WALK.frameCount").value(9))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.baseUrl").isString())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.quality").doesNotExist());
+        tick();assertThat(stage()).isEqualTo("PUBLISHED");verify(suggestions,times(1)).suggest(anyList());
+    }
+    @Test void aGeneratedBaseContinuesToMotionWithoutAReviewDecision() {
+        queued();generatedFixture();
+        UUID job=jdbc.queryForObject("SELECT job_id FROM shelter.public_import_items WHERE animal_id=?",UUID.class,animal);
+        var base=assets.read(subject,dog(),job).steps().getFirst().result();
+        jdbc.update("UPDATE shelter.styled_asset_steps SET status='PENDING',result=NULL WHERE job_id=?",job);
+        jdbc.update("UPDATE shelter.styled_asset_steps SET status='CHECKING' WHERE job_id=? AND action='BASE'",job);
+        jdbc.update("UPDATE shelter.asset_jobs SET status='QUEUED',next_run_at=now() WHERE id=?",job);
+        var work=assets.claim();assertThat(work).isNotNull();assets.success(work,base);
+        var continued=assets.read(subject,dog(),job);
+        assertThat(continued.status()).isEqualTo("QUEUED");
+        assertThat(continued.seedReview().path("approvalRequired").asBoolean(true)).isFalse();
+        assertThat(continued.steps().getFirst().qualityReport()).isNull();
+        assertThat(continued.steps().subList(1,continued.steps().size())).allMatch(step->step.status().equals("PENDING"));
+    }
+    @Test void incompleteFilesAndUnknownProviderOutcomeAreNotPublished() {
+        queued();generatedFixture();
+        UUID job=jdbc.queryForObject("SELECT job_id FROM shelter.public_import_items WHERE animal_id=?",UUID.class,animal);
+        jdbc.update("UPDATE shelter.styled_asset_steps SET status='PENDING',result=NULL WHERE job_id=? AND label='walk-south'",job);
+        jdbc.update("UPDATE shelter.asset_jobs SET status='RUNNING' WHERE id=?",job);tick();
+        assertThat(stage()).isEqualTo("QUEUED");
+        assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog())).isFalse();
+        jdbc.update("UPDATE shelter.asset_jobs SET status='OUTCOME_UNKNOWN' WHERE id=?",job);tick();
+        assertThat(stage()).isEqualTo("FAILED");
+        assertThat(jdbc.queryForObject("SELECT enabled FROM shelter.public_import_control",Boolean.class)).isFalse();
     }
     @Test void manualChangesPreventAutomaticPublication() {
         queued();approvedFixture();jdbc.update("UPDATE shelter.dogs SET name='운영자가 수정한 이름' WHERE id=?",dog());tick();

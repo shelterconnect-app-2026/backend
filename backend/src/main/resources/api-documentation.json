@@ -3654,6 +3654,19 @@
                   }
                 }
               }
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "GENERATION_COMPLETE"
+              ],
+              "description": "모든 파일 생성이 끝나면 별도 승인 판정 없이 자동 공개"
+            },
+            "approvalRequired": {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
             }
           }
         }
@@ -5741,7 +5754,7 @@
     },
     "GET /v1/operations/public-import": {
       "summary": "공공 강아지 자동 등록·생성 상태",
-      "description": "OPERATOR 전용 읽기 API. 서버 스위치, DB 활성화/하루 신규 한도, 단계별 건수, 최근 20건의 실패 코드를 반환한다. 원본 URL·키·이미지·내부 검수 원문은 포함하지 않는다. 이 조회가 생성이나 재시도를 실행하지 않는다.",
+      "description": "OPERATOR 전용 읽기 API. 서버 스위치, DB 활성화/하루 신규 한도, 단계별 건수, 최근 20건의 실패 코드를 반환한다. 원본 URL·키·이미지·내부 검수 원문은 포함하지 않는다. 이 조회가 생성이나 재시도를 실행하지 않는다. 신규 자동 수집 작업은 GENERATION_COMPLETE 정책으로 별도 승인 판정 없이 파일 생성 완료 후 공개한다.",
       "tag": "운영",
       "success": [
         "200"
