@@ -51,7 +51,7 @@ class ShelterMapUpgradePostgresTest {
                         sql.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA shelter GRANT EXECUTE ON FUNCTIONS TO anon, authenticated");
                     }
                     var after = Flyway.configure().dataSource(url,user,password).schemas("shelter").defaultSchema("shelter").load();
-                    assertThat(after.migrate().migrationsExecuted).isEqualTo(33 - fromVersion);
+                    assertThat(after.migrate().migrationsExecuted).isEqualTo(34 - fromVersion);
                     assertThat(after.migrate().migrationsExecuted).isZero();
                     try (var rows = sql.executeQuery("""
                             SELECT (SELECT count(*) FROM shelter.map_templates),

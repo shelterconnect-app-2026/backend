@@ -79,7 +79,7 @@ public class PublicImportStore {
     }
     public Scan scan(Work w) {
         return atomic(w,()->{
-            if(jdbc.sql("SELECT count(*) FROM shelter.public_import_items WHERE created_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')")
+            if(w.limit()>0 && jdbc.sql("SELECT count(*) FROM shelter.public_import_items WHERE created_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')")
                 .query(Integer.class).single()>=w.limit())return null;
             var control=jdbc.sql("SELECT care_cursor,page_no,scan_date,next_scan_at<=now() due FROM shelter.public_import_control WHERE singleton")
                 .query((rs,n)->new Object[]{rs.getString(1),rs.getInt(2),rs.getDate(3).toLocalDate(),rs.getBoolean(4)}).single();
@@ -98,7 +98,7 @@ public class PublicImportStore {
     }
     public void admit(Work w,Scan scan,PublicAnimalClient.Page page) {
         atomic(w,()->{
-            int remaining=w.limit()-jdbc.sql("SELECT count(*) FROM shelter.public_import_items WHERE created_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')")
+            int remaining=w.limit()==0?Integer.MAX_VALUE:w.limit()-jdbc.sql("SELECT count(*) FROM shelter.public_import_items WHERE created_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')")
                 .query(Integer.class).single();boolean full=false;
             for(var row:page.records()) {
                 if(remaining<=0){full=true;break;}
@@ -130,7 +130,7 @@ public class PublicImportStore {
     public JsonNode status() {
         return json.readTree(jdbc.sql("""
             SELECT json_build_object(
-              'control',(SELECT json_build_object('enabled',enabled,'dailyLimit',daily_limit,'lastScanAt',last_scan_at,
+              'control',(SELECT json_build_object('enabled',enabled,'dailyLimit',daily_limit,'dailyLimitUnlimited',daily_limit=0,'lastScanAt',last_scan_at,
                 'nextScanAt',next_scan_at,'lastError',last_error) FROM shelter.public_import_control WHERE singleton),
               'stages',(SELECT coalesce(json_object_agg(stage,n),'{}'::json) FROM
                 (SELECT stage,count(*) n FROM shelter.public_import_items GROUP BY stage) counts),
