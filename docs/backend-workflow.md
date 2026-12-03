@@ -330,3 +330,7 @@ B-111: [로컬 저장소 환경의 Swagger 문서 오류 수정](https://www.not
 ## B-115 공공 동물 조회 기간 회귀 수정
 
 B-114 운영 키 설정 전 실제 API에서 과거 보호 동물이 기간 미지정 시 0건, 기간 지정 시 보호중으로 조회되는 것을 확인했다. 브랜치 `backend/b-115-public-source-date-range`. 선행 B-114. [조회 기간 계약](public-animal-status-sync.md)에 따라 저장된 구조 날짜의 연도를 명시하고, 날짜 불명은 오류로 처리해 비공개 누락 판정에서 제외한다. DB 변경 없음. 완료 기준: 실제 보호중 동물 조회 재현·관련 회귀·CI 통과, 배포 뒤 키 설정과 실제 동기화 확인. 노션 보드는 접근 404로 미동기화다.
+
+## B-116 조직 저장소 기준 자동 배포
+
+사용자 요청: 개인 백엔드 저장소를 참조하는 자동 배포를 조직의 `shelterconnect-app-2026/backend`로 통일하고 미니 PC의 실제 적용까지 확인한다. 브랜치 `backend/b-116-organization-deployment`. [전환·검증 기준](organization-deployment.md)에 따라 배포 묶음·CI 출처·GitHub App 대상 ID를 일치시키고, 조직 레포 한 곳의 읽기 권한과 기존 백업·복구를 유지한다. 완료 기준: 배포/인증 회귀와 CI 통과, squash merge, 실제 Ubuntu 설정 전환, 조직 main SHA 적용·공개 API/이미지·백업/배포 타이머 검증. API·DB·이미지 변경 없음. 연결된 Notion 도구 미제공으로 외부 카드·상태는 미동기화다.

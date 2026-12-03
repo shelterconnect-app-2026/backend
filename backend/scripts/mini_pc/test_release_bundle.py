@@ -1,8 +1,29 @@
-import io,json,tempfile,unittest,zipfile
+import io,json,os,tempfile,unittest,zipfile
+from unittest.mock import patch
 from pathlib import Path
 from release_bundle import *
 
 class ReleaseSafetyTests(unittest.TestCase):
+    def test_only_organization_repository_can_package_a_release(self):
+        self.assertEqual(REPOSITORY,'shelterconnect-app-2026/backend')
+        for repository in ('HANN-Creator/shelter-connect','someone/backend'):
+            with self.subTest(repository=repository),patch.dict(os.environ,{'GITHUB_REPOSITORY':repository}),self.assertRaisesRegex(ValueError,'organization backend'):
+                build('/nonexistent-backend','/nonexistent-output.zip')
+    def test_old_or_foreign_repository_test_runs_are_rejected(self):
+        manifest={'commit':'a'*40}
+        run={'conclusion':'success','event':'push','head_branch':'main','head_sha':'a'*40,'path':'.github/workflows/backend.yml','repository':{'full_name':'shelterconnect-app-2026/backend'}}
+        require_tested_run(run,manifest)
+        for repository in ('HANN-Creator/shelter-connect','someone/backend'):
+            with self.subTest(repository=repository),self.assertRaisesRegex(ValueError,'provenance'):
+                require_tested_run(dict(run,repository={'full_name':repository}),manifest)
+    def test_old_or_foreign_repository_archives_are_rejected_before_extraction(self):
+        for repository in ('HANN-Creator/shelter-connect','someone/backend'):
+            with self.subTest(repository=repository),tempfile.TemporaryDirectory() as directory:
+                archive=Path(directory)/'release.zip';target=Path(directory)/'target'
+                manifest={'repository':repository,'capability':CAPABILITY,'commit':'a'*40,'files':{}}
+                with zipfile.ZipFile(archive,'w') as bundle:bundle.writestr('release-manifest.json',json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError,'identity'):unpack(archive,target)
+                self.assertFalse(target.exists())
     def test_line_endings_comments_and_package_case_do_not_change_pins(self):
         a='# Windows file\r\nPillow==12.3.0\r\nnumpy==2.2.6\r\n'
         b='numpy==2.2.6\npillow == 12.3.0 # same pin\n'
