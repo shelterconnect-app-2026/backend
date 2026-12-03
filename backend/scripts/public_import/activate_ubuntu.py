@@ -119,6 +119,7 @@ SELECT json_build_object(
         if not probe['v34'] or not probe['scope'] or not probe['care']:raise RuntimeError('Migration, authorized management identity or public shelter is missing')
         if probe['control']['daily_limit']!=0:raise RuntimeError('Unlimited admission migration is not applied')
         if probe['control']['enabled'] and all(env.get(k)==v for k,v in FLAGS.items()):
+            health()
             publish({'phase':'already_enabled','deployed_commit':expected,'daily_limit':0,'daily_limit_unlimited':True,
                      'publication_mode':'GENERATION_COMPLETE','approval_required':False,'discovery_scope':'ALL_CURRENTLY_PROTECTED',
                      'serial_imports':True,'tail_wag_enabled':False,'visual_findings':'warnings','backend_health':'UP'});return
