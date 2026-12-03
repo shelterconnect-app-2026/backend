@@ -28,7 +28,7 @@ import static org.mockito.Mockito.*;
     "app.ai.enabled=true","app.ai.api-key=test-key","app.assets.visual-warnings-only=true","app.public-sync.enabled=false"})
 @ActiveProfiles("test") @Import(JwtTestConfiguration.class)
 class PublicImportPostgresTest {
-    @Autowired org.springframework.test.web.servlet.MockMvc mvc;@Autowired JdbcTemplate jdbc;@Autowired JsonMapper json;@Autowired JwtTestSupport tokens;
+    @Autowired org.springframework.test.web.servlet.MockMvc mvc;@Autowired org.springframework.transaction.PlatformTransactionManager transactions;@Autowired JdbcTemplate jdbc;@Autowired JsonMapper json;@Autowired JwtTestSupport tokens;
     @Autowired org.shelterconnect.api.behavior.BehaviorSuggestionRunner behaviorRunner;@Autowired StyledAssetWorker assetWorker;@Autowired PublicImportStore store;@Autowired PublicImportWorker worker;@Autowired StyledAssetStore assets;
     @MockitoBean PublicAnimalClient government;@MockitoBean PublicImportPhotoClient photoClient;
     @MockitoBean PhotoAppearanceProvider appearance;@MockitoBean AssetStorage storage;@MockitoBean BehaviorSuggestionProvider suggestions;
@@ -94,7 +94,10 @@ class PublicImportPostgresTest {
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.control.dailyLimit").value(10));
     }
     @Test void newSourceRunsThroughRealRegistrationPhotoEvidenceBehaviorAndOneNoTailJob() {
-        for(int i=0;i<7;i++)tick();
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
+            jdbc.execute("SET LOCAL ROLE shelter_runtime");
+            for(int i=0;i<7;i++)tick();
+        });
         assertThat(stage()).isEqualTo("QUEUED");
         UUID dog=dog();assertThat(jdbc.queryForObject("SELECT shelter_id FROM shelter.dogs WHERE id=?",UUID.class,dog)).isEqualTo(shelter);
         assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog)).isFalse();
@@ -113,7 +116,11 @@ class PublicImportPostgresTest {
         jdbc.update("UPDATE shelter.public_animal_sources SET sync_status='ACTIVE',checked_at=now(),last_error=NULL WHERE dog_id=?",dog());
     }
     @Test void publicationRequiresAnApprovedCompletePackFreshProtectionAndAnUneditedDog() {
-        queued();approvedFixture();tick();assertThat(stage()).isEqualTo("PUBLISHED");
+        queued();approvedFixture();
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
+            jdbc.execute("SET LOCAL ROLE shelter_runtime");tick();
+        });
+        assertThat(stage()).isEqualTo("PUBLISHED");
         assertThat(jdbc.queryForObject("SELECT is_public FROM shelter.dogs WHERE id=?",Boolean.class,dog())).isTrue();
         assertThat(jdbc.queryForObject("SELECT adoption_status FROM shelter.dogs WHERE id=?",String.class,dog())).isEqualTo("AVAILABLE");
     }
