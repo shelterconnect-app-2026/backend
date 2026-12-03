@@ -101,7 +101,20 @@ class SchemaMigrationTest {
 	@Test
 	void migrationCanRunAgainWithoutChangingTheSchema() {
 		assertThat(flyway.migrate().migrationsExecuted).isZero();
-		assertThat(flyway.info().current().getVersion().toString()).isEqualTo("33");
+		assertThat(flyway.info().current().getVersion().toString()).isEqualTo("34");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings={"daily_limit=-1","daily_limit=51","page_no=0"})
+	void importControlRejectsInvalidAdmissionAndPageSettings(String setting) {
+		reject("23514", "UPDATE shelter.public_import_control SET "+setting);
+	}
+
+	@Test
+	void importControlSupportsUnlimitedDailyAdmissionsAndLargeShelterPagination() throws Exception {
+		execute("UPDATE shelter.public_import_control SET daily_limit=0,page_no=101");
+		assertThat(number("SELECT daily_limit FROM shelter.public_import_control")).isZero();
+		assertThat(number("SELECT page_no FROM shelter.public_import_control")).isEqualTo(101);
 	}
 
 	@Test

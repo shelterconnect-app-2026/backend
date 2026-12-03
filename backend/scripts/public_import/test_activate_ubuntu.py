@@ -15,6 +15,22 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(activation.merge_flags(result,activation.FLAGS),result)
     def test_sql_literal_quotes_the_operator_note(self):
         self.assertEqual(activation.literal("operator's choice"),"'operator''s choice'")
+    def test_multiline_aggregate_and_transaction_tags_are_parsed_as_one_value(self):
+        raw='BEGIN\n{"enabled":true,"recent":[{"stage":"PUBLISHED"},\n {"stage":"QUEUED"}]}\nROLLBACK\n'
+        result=activation.parse_sql_json(raw)
+        self.assertEqual([r['stage'] for r in result['recent']],['PUBLISHED','QUEUED'])
+        for invalid in ['{}\n{}','BEGIN\nnot-json\nROLLBACK','[]']:
+            with self.assertRaises((ValueError,RuntimeError)):activation.parse_sql_json(invalid)
+    def test_observer_failure_preserves_activation_and_last_known_progress(self):
+        import json,tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);(root/'status.json').write_text(json.dumps({'phase':'enabled','progress':{'enabled':True}}))
+            with patch.object(activation,'ROOT',root),patch.object(activation,'publish',side_effect=lambda row:row):
+                result=activation.record_observation_failure(ValueError())
+            self.assertEqual(result['phase'],'enabled')
+            self.assertEqual(result['verification'],'observation_failed')
+            self.assertEqual(result['progress'],{'enabled':True})
     def test_reviewed_launcher_is_nonblocking_and_never_accepts_credentials_on_the_command_line(self):
         text=Path(activation.__file__).read_text()
         self.assertIn("'--no-block'",text)

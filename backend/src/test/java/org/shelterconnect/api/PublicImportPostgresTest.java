@@ -48,7 +48,8 @@ class PublicImportPostgresTest {
             .put("happenDt",LocalDate.now(ZoneId.of("Asia/Seoul")).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE))
             .put("processState","보호중").put("popfile1","https://openapi.animal.go.kr/photo.jpg").put("specialMark","사나움").put("kindNm","[개] 믹스견");
         when(government.configured()).thenReturn(true);when(government.fetch(animal)).thenReturn(record);
-        when(government.discover(eq(care),any(),any(),eq(1))).thenReturn(new PublicAnimalClient.Page(List.of(record),false));
+        when(government.lookup(eq(animal),anyString())).thenReturn(record);
+        when(government.discoverProtected(eq(care),any(),eq(1))).thenReturn(new PublicAnimalClient.Page(List.of(record),false));
         var image=new BufferedImage(32,32,BufferedImage.TYPE_INT_RGB);var bytes=new ByteArrayOutputStream();ImageIO.write(image,"png",bytes);
         when(photoClient.fetch(anyString())).thenReturn(bytes.toByteArray());
         when(suggestions.suggest(anyList())).thenAnswer(inv->{
@@ -93,7 +94,8 @@ class PublicImportPostgresTest {
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.control.dailyLimit").value(10))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.publicationMode").value("GENERATION_COMPLETE"))
-            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.approvalRequired").value(false));
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.approvalRequired").value(false))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.discoveryScope").value("ALL_CURRENTLY_PROTECTED"));
     }
     @Test void newSourceRunsThroughRealRegistrationPhotoEvidenceBehaviorAndOneNoTailJob() {
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{
@@ -224,6 +226,26 @@ class PublicImportPostgresTest {
         var second=store.claim();assertThat(second).isNotNull();
         assertThatThrownBy(()->store.checkpoint(w,"FAILED",json.createObjectNode(),null,null,"IMPORT_TEST",0)).hasMessage("IMPORT_LEASE_LOST");
         assertThat(store.scan(second)).isNull();store.release(second.token());
+    }
+    @Test void zeroDailyLimitAdmitsPastTenAndContinuesThroughMorePagesWithoutDuplicates() {
+        jdbc.update("UPDATE shelter.public_import_control SET daily_limit=0");
+        var w=store.claim();var scan=store.scan(w);var rows=new ArrayList<tools.jackson.databind.JsonNode>();
+        for(int i=0;i<20;i++)rows.add(record.deepCopy().put("desertionNo",String.format("%015d",Long.parseLong(animal)+i)));
+        store.admit(w,scan,new PublicAnimalClient.Page(rows,true));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.public_import_items WHERE permission_id=?",Integer.class,permission)).isEqualTo(20);
+        jdbc.update("UPDATE shelter.public_import_control SET next_scan_at=now()");
+        var next=store.scan(w);assertThat(next.page()).isEqualTo(2);
+        var extra=record.deepCopy().put("desertionNo",String.format("%015d",Long.parseLong(animal)+20));
+        store.admit(w,next,new PublicAnimalClient.Page(List.of(rows.getFirst(),extra),false));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.public_import_items WHERE permission_id=?",Integer.class,permission)).isEqualTo(21);
+        assertThat(store.status().at("/control/dailyLimitUnlimited").asBoolean()).isTrue();
+        store.release(w.token());
+    }
+    @Test void anOlderProtectedDogUsesItsRecordedRescueDateWhenAdvancing() {
+        record.put("happenDt","20250110");tick();tick();
+        assertThat(stage()).isEqualTo("REGISTERED");
+        verify(government).lookup(animal,"20250110");
+        verify(government).discoverProtected(eq(care),any(),eq(1));
     }
     @Test void anIdenticalSubjectFromAnOldAuthenticationIssuerCannotAuthorizeAutomaticImports() {
         jdbc.update("UPDATE shelter.app_users SET auth_provider='sb:old-provider' WHERE id=?",actor);

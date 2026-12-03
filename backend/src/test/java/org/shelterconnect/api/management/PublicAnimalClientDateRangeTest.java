@@ -54,4 +54,17 @@ class PublicAnimalClientDateRangeTest {
         governmentResponds("20260101","20261202");
         assertThat(localMidnight.lookup(animal,"20261015")).isNotNull();
     }
+    @Test void protectedDiscoveryUsesAnExplicitWholeHistoryRangeAndAcceptsOldRescueDates() throws Exception {
+        when(http.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any())).thenAnswer(call->{
+            HttpRequest request=call.getArgument(0);String query=request.uri().getRawQuery();
+            assertThat(query).contains("bgnde=19000101","endde=20261201","state=protect","care_reg_no=342418201300001","pageNo=101");
+            String payload="{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"totalCount\":2001,\"pageNo\":101,\"numOfRows\":20,\"items\":{\"item\":{\"desertionNo\":\"442418202501187\",\"upKindCd\":\"417000\",\"careRegNo\":\"342418201300001\",\"happenDt\":\"20250110\",\"processState\":\"보호중\"}}}}}";
+            HttpResponse<InputStream> response=mock(HttpResponse.class);when(response.statusCode()).thenReturn(200);
+            when(response.body()).thenReturn(new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8)));return response;
+        });
+        var page=client.discoverProtected("342418201300001",LocalDate.of(2026,12,1),101);
+        assertThat(page.records()).hasSize(1);assertThat(page.more()).isFalse();
+        assertThat(page.records().getFirst().path("happenDt").asText()).isEqualTo("20250110");
+    }
+
 }

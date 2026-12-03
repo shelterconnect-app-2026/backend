@@ -38,9 +38,17 @@ public class PublicAnimalClient {
     public record Page(List<JsonNode> records,boolean more) {}
     /** A bounded page from an explicitly approved shelter, with a pinned date window. */
     public Page discover(String care,LocalDate start,LocalDate end,int page) {
+        if(start==null || end==null || start.isBefore(end.minusDays(31)))throw unavailable();
+        return discoverRange(care,start,end,page);
+    }
+    /** Explicit full rescue-date range avoids the government's implicit recent-date filter. */
+    public Page discoverProtected(String care,LocalDate end,int page) {
+        return discoverRange(care,LocalDate.of(1900,1,1),end,page);
+    }
+    private Page discoverRange(String care,LocalDate start,LocalDate end,int page) {
         requireKey();
         if(care==null || !care.matches("[0-9]{15}") || start==null || end==null || start.isAfter(end)
-            || end.isAfter(LocalDate.now(clock)) || start.isBefore(end.minusDays(31)) || page<1 || page>100)
+            || end.isAfter(LocalDate.now(clock)) || page<1 || page>Integer.MAX_VALUE/20)
             throw unavailable();
         String query="?serviceKey="+URLEncoder.encode(URLDecoder.decode(key,StandardCharsets.UTF_8),StandardCharsets.UTF_8)
             +"&upkind=417000&state=protect&care_reg_no="+care+"&pageNo="+page+"&numOfRows=20&_type=json"
@@ -83,7 +91,7 @@ public class PublicAnimalClient {
             rows.add(row);
         }
         boolean more=page*20<total;
-        if(more && (items.size()!=20 || page>=100))throw unavailable();
+        if(more && items.size()!=20)throw unavailable();
         return new Page(List.copyOf(rows),more);
     }
     public JsonNode fetch(String animalId) {

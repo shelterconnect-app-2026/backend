@@ -31,6 +31,22 @@ FLAGS={'PUBLIC_ANIMAL_IMPORT_ENABLED':'true','ASSET_GENERATION_ENABLED':'true','
 
 def literal(value):return "'"+str(value).replace("'","''")+"'"
 def stamp():return datetime.now(timezone.utc).isoformat()
+def parse_sql_json(raw):
+    # psql -At emits transaction command tags; json_agg may span physical lines.
+    # Parse the entire single JSON value rather than only its first line.
+    if len(raw.encode())>1048576:raise RuntimeError('Bounded operational result exceeded')
+    payload='\n'.join(line for line in raw.splitlines() if line.strip() not in {'BEGIN','COMMIT','ROLLBACK'})
+    result=json.loads(payload)
+    if not isinstance(result,dict):raise RuntimeError('Unexpected operational result type')
+    return result
+
+
+def record_observation_failure(failure):
+    base=json.loads((ROOT/'status.json').read_text())
+    base.update(verification='observation_failed',observer_error_type=type(failure).__name__)
+    return publish(base)
+
+
 def merge_flags(original, flags):
     keys='|'.join(re.escape(k) for k in flags)
     text=''.join(line for line in original.decode().splitlines(keepends=True)
@@ -79,9 +95,7 @@ def perform(expected):
         database=load(CONF/'database-credentials.json')['app_database']
         if not re.fullmatch(r'shelter_prod_[a-z0-9_]+',database):raise RuntimeError('Unexpected production database')
         def query(statement):
-            lines=[line for line in sql(statement,db=database).splitlines() if line.startswith('{')]
-            if len(lines)!=1:raise RuntimeError('Unexpected protected database result')
-            return json.loads(lines[0])
+            return parse_sql_json(sql(statement,db=database))
         envfile=CONF/'backend.env';original=envfile.read_bytes();env=envread(envfile)
         if not all(env.get(k) for k in ['PIXELLAB_API_KEY','DATA_GO_KR_SERVICE_KEY','OPENAI_API_KEY']):raise RuntimeError('A required server credential is missing')
         if env.get('AI_ENABLED','false').lower()!='true':raise RuntimeError('Behavior AI must already be explicitly enabled')
@@ -89,7 +103,7 @@ def perform(expected):
         provider='sb:'+hashlib.sha256((env['SUPABASE_URL'].rstrip('/')+'/auth/v1').encode()).hexdigest()[:32]
         probe=query("""BEGIN READ ONLY;
 SELECT json_build_object(
- 'v33',EXISTS(SELECT 1 FROM shelter.flyway_schema_history WHERE version='33' AND success),
+ 'v34',EXISTS(SELECT 1 FROM shelter.flyway_schema_history WHERE version='34' AND success),
  'control',(SELECT row_to_json(c) FROM shelter.public_import_control c),
  'active_jobs',(SELECT count(*) FROM shelter.asset_jobs WHERE status IN ('QUEUED','RUNNING','OUTCOME_UNKNOWN')),
  'scope',(SELECT json_build_object('user',a.id,'shelter',p.shelter_id) FROM shelter.asset_source_permissions p
@@ -102,9 +116,12 @@ SELECT json_build_object(
  'care',(SELECT min(public_care_reg_no) FROM shelter.shelters WHERE is_public AND approval_status='APPROVED'),
  'public_shelters',(SELECT count(*) FROM shelter.shelters WHERE is_public AND approval_status='APPROVED' AND public_care_reg_no IS NOT NULL)
 );ROLLBACK;""")
-        if not probe['v33'] or not probe['scope'] or not probe['care']:raise RuntimeError('Migration, authorized management identity or public shelter is missing')
+        if not probe['v34'] or not probe['scope'] or not probe['care']:raise RuntimeError('Migration, authorized management identity or public shelter is missing')
+        if probe['control']['daily_limit']!=0:raise RuntimeError('Unlimited admission migration is not applied')
         if probe['control']['enabled'] and all(env.get(k)==v for k,v in FLAGS.items()):
-            publish({'phase':'already_enabled','deployed_commit':expected,'daily_limit':probe['control']['daily_limit']});return
+            publish({'phase':'already_enabled','deployed_commit':expected,'daily_limit':0,'daily_limit_unlimited':True,
+                     'publication_mode':'GENERATION_COMPLETE','approval_required':False,'discovery_scope':'ALL_CURRENTLY_PROTECTED',
+                     'serial_imports':True,'tail_wag_enabled':False,'visual_findings':'warnings','backend_health':'UP'});return
         if probe['active_jobs']:raise RuntimeError('Settle unrelated queued or unknown jobs before enabling the shared worker')
         STEP='provider_balance'
         opener=http_opener()
@@ -113,10 +130,9 @@ SELECT json_build_object(
         remaining=subscription.get('generations',0)
         if not any(isinstance(n,(int,float)) and not isinstance(n,bool) and n>0 for n in [remaining,credits.get('usd',0)]):raise RuntimeError('Provider has no remaining generation balance')
         from zoneinfo import ZoneInfo
-        from datetime import timedelta
         today=datetime.now(ZoneInfo('Asia/Seoul')).date()
         params={'serviceKey':urllib.parse.unquote(env['DATA_GO_KR_SERVICE_KEY']),'upkind':'417000','state':'protect',
-                'care_reg_no':probe['care'],'bgnde':(today-timedelta(days=6)).strftime('%Y%m%d'),'endde':today.strftime('%Y%m%d'),
+                'care_reg_no':probe['care'],'bgnde':'19000101','endde':today.strftime('%Y%m%d'),
                 'pageNo':'1','numOfRows':'20','_type':'json'}
         STEP='government_discovery'
         source=get_json(opener,'https://apis.data.go.kr/1543061/abandonmentPublicService_v2/abandonmentPublic_v2?'+urllib.parse.urlencode(params))
@@ -131,13 +147,13 @@ SELECT json_build_object(
         actor,scope=probe['scope']['user'],probe['scope']['shelter']
         audit=query("""BEGIN;
 INSERT INTO shelter.asset_source_permissions(id,shelter_id,source_key,source_kind,permission_note,derivatives_allowed,pixellab_allowed,auto_generate,recorded_by)
-VALUES ("""+','.join([literal(permission),literal(scope),"'public-api-auto-v1'","'SHELTER'",literal('사용자의 2026-12-03 공식 API 신규 보호 강아지 자동 수집·원본 저장·PixelLab 전송·도트 생성 완료 즉시 공개 요청. 기존 승인·공개 보호소 한정, 하루 신규 10마리, 꼬리 제외, 미관 경고 보존, 재생성 금지. 원문 전재이며 직접 관찰로 표시하지 않음.'),"true","true","false",literal(actor)])+""")
+VALUES ("""+','.join([literal(permission),literal(scope),"'public-api-auto-v1'","'SHELTER'",literal('사용자의 2026-12-03 공식 API 신규 보호 강아지 자동 수집·원본 저장·PixelLab 전송·도트 생성 완료 즉시 공개 요청. 기존 승인·공개 보호소 한정, 일일 접수 수 제한 없음, 꼬리 제외, 미관 경고 보존, 재생성 금지. 원문 전재이며 직접 관찰로 표시하지 않음.'),"true","true","false",literal(actor)])+""")
 ON CONFLICT(id) DO NOTHING;
 DO $g$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM shelter.asset_source_permissions WHERE id="""+literal(permission)+""" AND shelter_id="""+literal(scope)+""" AND source_key='public-api-auto-v1' AND revoked_at IS NULL AND derivatives_allowed AND pixellab_allowed AND NOT auto_generate)
  THEN RAISE EXCEPTION 'Existing permission differs'; END IF;
 END $g$;
-UPDATE shelter.public_import_control SET enabled=true,permission_id="""+literal(permission)+""",daily_limit=10,next_scan_at=now(),last_error=NULL,lease_token=NULL,lease_until=NULL;
+UPDATE shelter.public_import_control SET enabled=true,permission_id="""+literal(permission)+""",daily_limit=0,next_scan_at=now(),last_error=NULL,lease_token=NULL,lease_until=NULL;
 SELECT json_build_object('permission_id',"""+literal(permission)+""",'public_shelters',"""+str(probe['public_shelters'])+""");COMMIT;""")
         atomic(ROOT/'activation.json',json.dumps(audit).encode())
         try:
@@ -148,7 +164,7 @@ SELECT json_build_object('permission_id',"""+literal(permission)+""",'public_she
             atomic(envfile,original,stat.S_IMODE(info.st_mode));os.chown(envfile,info.st_uid,info.st_gid)
             sql("UPDATE shelter.public_import_control SET enabled=false,last_error='ACTIVATION_ROLLED_BACK';",db=database)
             subprocess.run(['systemctl','restart','shelterconnect-backend.service'],check=True,capture_output=True,timeout=90);health();raise
-        publish({'phase':'enabled','deployed_commit':expected,'daily_limit':10,'public_shelters':probe['public_shelters'],
+        publish({'phase':'enabled','deployed_commit':expected,'daily_limit':0,'daily_limit_unlimited':True,'discovery_scope':'ALL_CURRENTLY_PROTECTED','public_shelters':probe['public_shelters'],
                  'serial_imports':True,'tail_wag_enabled':False,'publication_mode':'GENERATION_COMPLETE','approval_required':False,'visual_findings':'warnings','remaining_generations':remaining,
                  'backend_health':'UP','operator_audit':str(ROOT)})
 
@@ -162,30 +178,35 @@ def observe_first_result():
     base=json.loads((ROOT/'status.json').read_text())
     if base.get('phase') not in ['enabled','already_enabled']:return
     for _ in range(180):
-        rows=[line for line in sql("""BEGIN READ ONLY;
+        progress=parse_sql_json(sql("""BEGIN READ ONLY;
 SELECT json_build_object(
  'enabled',(SELECT enabled FROM shelter.public_import_control WHERE singleton),
  'last_error',(SELECT last_error FROM shelter.public_import_control WHERE singleton),
  'last_scan_at',(SELECT last_scan_at FROM shelter.public_import_control WHERE singleton),
+ 'daily_limit',(SELECT daily_limit FROM shelter.public_import_control WHERE singleton),
  'stages',(SELECT coalesce(json_object_agg(stage,n),'{}'::json) FROM
    (SELECT stage,count(*) n FROM shelter.public_import_items GROUP BY stage) q),
  'recent',(SELECT coalesce(json_agg(q),'[]'::json) FROM
-   (SELECT animal_id,stage,dog_id,job_id,failure_code,updated_at FROM shelter.public_import_items ORDER BY updated_at DESC LIMIT 10) q)
-);ROLLBACK;""",db=database).splitlines() if line.startswith('{')]
-        if len(rows)!=1:raise RuntimeError('Unexpected bounded monitoring result')
-        progress=json.loads(rows[0]);base['verification']='observing_first_result';base['progress']=progress
-        if progress['stages'].get('PUBLISHED',0)>0:base['verification']='first_dog_published'
-        elif not progress['enabled']:base['verification']='needs_attention'
+   (SELECT i.animal_id,i.stage,i.dog_id,i.job_id,i.failure_code,i.updated_at,j.status asset_status,
+      (SELECT count(*) FROM shelter.styled_asset_steps s WHERE s.job_id=i.job_id AND s.status='SUCCEEDED') completed_steps,
+      (SELECT count(*) FROM shelter.styled_asset_steps s WHERE s.job_id=i.job_id) total_steps
+    FROM shelter.public_import_items i LEFT JOIN shelter.asset_jobs j ON j.id=i.job_id
+    ORDER BY i.updated_at DESC LIMIT 10) q)
+);ROLLBACK;""",db=database))
+        progress['observed_at']=stamp();base['progress']=progress;base['verification']='observing_imports'
+        base['first_dog_published']=progress['stages'].get('PUBLISHED',0)>0
+        if not progress['enabled']:base['verification']='needs_attention'
         publish(base)
-        if base['verification']!='observing_first_result':return
+        if base['verification']=='needs_attention':return
         time.sleep(15)
-    base['verification']='first_result_pending';publish(base)
+    base['verification']='observation_complete';publish(base)
 
 
 def launch(expected):
     if ROOT.exists() and (ROOT/'status.json').exists():
         previous=json.loads((ROOT/'status.json').read_text())
-        if previous.get('phase') in ['enabled','already_enabled']:
+        active=subprocess.run(['systemctl','show',UNIT,'--property=ActiveState','--value'],capture_output=True,timeout=10)
+        if active.stdout.decode().strip() in ['active','activating']:
             print(json.dumps(previous,ensure_ascii=False,indent=2));return
     ROOT.mkdir(parents=True,mode=0o700,exist_ok=True)
     atomic(ROOT/'activate.py',Path(__file__).read_bytes())
@@ -202,6 +223,9 @@ if __name__=='__main__':
     if args.worker:
         try:
             perform(args.expected_commit)
-            observe_first_result()
-        except Exception as failure:publish({'phase':'needs_attention','step':STEP,'error_type':type(failure).__name__,'http_status':getattr(failure,'code',None) if isinstance(getattr(failure,'code',None),int) else None})
+        except Exception as failure:
+            publish({'phase':'needs_attention','step':STEP,'error_type':type(failure).__name__,'http_status':getattr(failure,'code',None) if isinstance(getattr(failure,'code',None),int) else None})
+        else:
+            try:observe_first_result()
+            except Exception as failure:record_observation_failure(failure)
     else:launch(args.expected_commit)

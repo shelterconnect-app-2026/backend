@@ -3596,8 +3596,10 @@
                     },
                     "dailyLimit": {
                       "type": "integer",
-                      "minimum": 1,
-                      "maximum": 50
+                      "minimum": 0,
+                      "maximum": 50,
+                      "default": 0,
+                      "description": "0이면 하루 신규 접수 수 제한 없음. 양수는 기존 하루 한도."
                     },
                     "lastScanAt": {
                       "type": "string",
@@ -3611,6 +3613,10 @@
                     "lastError": {
                       "type": "string",
                       "nullable": true
+                    },
+                    "dailyLimitUnlimited": {
+                      "type": "boolean",
+                      "description": "dailyLimit=0인 무제한 접수 설정"
                     }
                   }
                 },
@@ -3667,6 +3673,13 @@
               "enum": [
                 false
               ]
+            },
+            "discoveryScope": {
+              "type": "string",
+              "enum": [
+                "ALL_CURRENTLY_PROTECTED"
+              ],
+              "description": "공개·승인된 보호소의 현재 보호중 강아지 전체. 최근 7일 제한 없음."
             }
           }
         }
