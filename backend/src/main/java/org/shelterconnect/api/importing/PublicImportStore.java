@@ -18,9 +18,9 @@ public class PublicImportStore {
     public record Work(UUID token,UUID permission,UUID subject,UUID scope,int limit,
         String animal,String stage,JsonNode source,ObjectNode checkpoint,UUID dog,UUID job) {}
     public record Scan(String care,int page,LocalDate date) {}
-    private final JdbcClient jdbc;private final JsonMapper json;private final TransactionTemplate tx;
-    public PublicImportStore(JdbcClient jdbc,JsonMapper json,PlatformTransactionManager manager) {
-        this.jdbc=jdbc;this.json=json;tx=new TransactionTemplate(manager);tx.setTimeout(10);
+    private final JdbcClient jdbc;private final JsonMapper json;private final TransactionTemplate tx;private final String provider;
+    public PublicImportStore(JdbcClient jdbc,JsonMapper json,PlatformTransactionManager manager,org.shelterconnect.api.auth.SupabaseProperties auth) {
+        this.provider=auth.providerKey();this.jdbc=jdbc;this.json=json;tx=new TransactionTemplate(manager);tx.setTimeout(10);
     }
     public Work claim() {
         return tx.execute(status->{
@@ -39,9 +39,9 @@ public class PublicImportStore {
                   AND m.status='ACTIVE' AND m.role IN ('STAFF','MANAGER')
                 WHERE p.id=:p AND p.revoked_at IS NULL AND p.source_kind='SHELTER'
                   AND p.source_key='public-api-auto-v1' AND p.derivatives_allowed AND p.pixellab_allowed AND NOT p.auto_generate
-                  AND a.auth_subject ~ '^[0-9a-fA-F-]{36}$'
+                  AND a.auth_subject ~ '^[0-9a-fA-F-]{36}$' AND a.auth_provider=:provider
                   AND EXISTS(SELECT 1 FROM shelter.shelters s WHERE s.id=p.shelter_id AND s.approval_status='APPROVED')
-                """).param("p",permission,java.sql.Types.OTHER).query((rs,n)->new UUID[]{UUID.fromString(rs.getString(1)),rs.getObject(2,UUID.class)}).optional();
+                """).param("p",permission,java.sql.Types.OTHER).param("provider",provider).query((rs,n)->new UUID[]{UUID.fromString(rs.getString(1)),rs.getObject(2,UUID.class)}).optional();
             if(identity.isEmpty()) {controlError(token,"IMPORT_PERMISSION_REQUIRED");release(token);return null;}
             var id=identity.get();
             var work=jdbc.sql("""

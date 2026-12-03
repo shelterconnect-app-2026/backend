@@ -149,6 +149,12 @@ class PublicImportPostgresTest {
         assertThatThrownBy(()->store.checkpoint(w,"FAILED",json.createObjectNode(),null,null,"IMPORT_TEST",0)).hasMessage("IMPORT_LEASE_LOST");
         assertThat(store.scan(second)).isNull();store.release(second.token());
     }
+    @Test void anIdenticalSubjectFromAnOldAuthenticationIssuerCannotAuthorizeAutomaticImports() {
+        jdbc.update("UPDATE shelter.app_users SET auth_provider='sb:old-provider' WHERE id=?",actor);
+        assertThat(store.claim()).isNull();
+        assertThat(jdbc.queryForObject("SELECT last_error FROM shelter.public_import_control",String.class)).isEqualTo("IMPORT_PERMISSION_REQUIRED");
+        verifyNoInteractions(suggestions,photoClient,storage);
+    }
     @Test void interruptedGovernmentPaginationRestartsTheShelterPageWithoutAdvancingPastAnimals() {
         var w=store.claim();jdbc.update("UPDATE shelter.public_import_control SET page_no=3");
         store.controlError(w.token(),"IMPORT_SOURCE_UNAVAILABLE");store.release(w.token());

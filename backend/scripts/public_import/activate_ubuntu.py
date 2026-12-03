@@ -86,17 +86,19 @@ def perform(expected):
         if not all(env.get(k) for k in ['PIXELLAB_API_KEY','DATA_GO_KR_SERVICE_KEY','OPENAI_API_KEY']):raise RuntimeError('A required server credential is missing')
         if env.get('AI_ENABLED','false').lower()!='true':raise RuntimeError('Behavior AI must already be explicitly enabled')
         if env.get('STORAGE_BACKEND')!='local':raise RuntimeError('Expected the existing private local image store')
+        provider='sb:'+hashlib.sha256((env['SUPABASE_URL'].rstrip('/')+'/auth/v1').encode()).hexdigest()[:32]
         probe=query("""BEGIN READ ONLY;
 SELECT json_build_object(
  'v33',EXISTS(SELECT 1 FROM shelter.flyway_schema_history WHERE version='33' AND success),
  'control',(SELECT row_to_json(c) FROM shelter.public_import_control c),
  'active_jobs',(SELECT count(*) FROM shelter.asset_jobs WHERE status IN ('QUEUED','RUNNING','OUTCOME_UNKNOWN')),
  'scope',(SELECT json_build_object('user',a.id,'shelter',p.shelter_id) FROM shelter.asset_source_permissions p
-  JOIN shelter.app_users a ON a.id=p.recorded_by AND a.auth_subject ~ '^[0-9a-fA-F-]{36}$' AND a.disabled_at IS NULL
-  JOIN shelter.shelter_memberships m ON m.user_id=a.id AND m.shelter_id=p.shelter_id AND m.status='ACTIVE' AND m.role IN ('STAFF','MANAGER')
+  JOIN shelter.shelter_memberships m ON m.shelter_id=p.shelter_id AND m.status='ACTIVE' AND m.role IN ('STAFF','MANAGER')
+  JOIN shelter.app_users a ON a.id=m.user_id AND a.auth_subject ~ '^[0-9a-fA-F-]{36}$' AND a.disabled_at IS NULL
+    AND a.auth_provider="""+literal(provider)+"""
   JOIN shelter.shelters s ON s.id=p.shelter_id AND s.approval_status='APPROVED'
   WHERE p.revoked_at IS NULL AND p.pixellab_allowed AND p.derivatives_allowed
-  ORDER BY (p.source_key='public-api-auto-v1') DESC,(SELECT count(*) FROM shelter.asset_jobs j WHERE j.permission_id=p.id AND j.status='APPROVED') DESC,p.id LIMIT 1),
+  ORDER BY (p.source_key='public-api-auto-v1') DESC,(a.role='OPERATOR') DESC,(SELECT count(*) FROM shelter.asset_jobs j WHERE j.permission_id=p.id AND j.status='APPROVED') DESC,p.id LIMIT 1),
  'care',(SELECT min(public_care_reg_no) FROM shelter.shelters WHERE is_public AND approval_status='APPROVED'),
  'public_shelters',(SELECT count(*) FROM shelter.shelters WHERE is_public AND approval_status='APPROVED' AND public_care_reg_no IS NOT NULL)
 );ROLLBACK;""")
