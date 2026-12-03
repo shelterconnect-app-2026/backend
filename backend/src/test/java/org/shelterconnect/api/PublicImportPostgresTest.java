@@ -149,6 +149,13 @@ class PublicImportPostgresTest {
         assertThatThrownBy(()->store.checkpoint(w,"FAILED",json.createObjectNode(),null,null,"IMPORT_TEST",0)).hasMessage("IMPORT_LEASE_LOST");
         assertThat(store.scan(second)).isNull();store.release(second.token());
     }
+    @Test void interruptedGovernmentPaginationRestartsTheShelterPageWithoutAdvancingPastAnimals() {
+        var w=store.claim();jdbc.update("UPDATE shelter.public_import_control SET page_no=3");
+        store.controlError(w.token(),"IMPORT_SOURCE_UNAVAILABLE");store.release(w.token());
+        assertThat(jdbc.queryForObject("SELECT page_no FROM shelter.public_import_control",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT care_cursor FROM shelter.public_import_control",String.class)).isEqualTo(care);
+        assertThat(jdbc.queryForObject("SELECT next_scan_at>now() FROM shelter.public_import_control",Boolean.class)).isTrue();
+    }
     @Test void endedOrUnapprovedSheltersAndRevokedPermissionsCannotReachPaidGeneration() {
         tick();record.put("processState","종료(입양)");tick();
         assertThat(stage()).isEqualTo("SKIPPED");verifyNoInteractions(suggestions,photoClient,storage);

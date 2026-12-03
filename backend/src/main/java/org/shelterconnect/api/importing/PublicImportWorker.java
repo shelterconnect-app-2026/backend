@@ -30,7 +30,7 @@ public class PublicImportWorker {
         try {
             if("WAIT".equals(w.animal()))return;
             if(w.animal()==null) {
-                var scan=store.scan(w);if(scan!=null)store.admit(w,scan,client.discover(scan.care(),scan.date().minusDays(7),scan.date(),scan.page()));
+                var scan=store.scan(w);if(scan!=null)store.admit(w,scan,client.discover(scan.care(),scan.date().minusDays(6),scan.date(),scan.page()));
                 return;
             }
             advance(w);

@@ -51,6 +51,9 @@ public class PublicImportStore {
                     rs.getString("animal_id"),rs.getString("stage"),json.readTree(rs.getString("source_record")),
                     (ObjectNode)json.readTree(rs.getString("checkpoint")),rs.getObject("dog_id",UUID.class),rs.getObject("job_id",UUID.class)):
                     new Work(token,permission,id[0],id[1],0,"WAIT",null,null,null,null,null)).optional();
+            if(work.isPresent() && !work.get().permission().equals(permission)) {
+                controlError(token,"IMPORT_SCOPE_CHANGED");release(token);return null;
+            }
             return work.orElse(new Work(token,permission,id[0],id[1],(int)settings.get()[1],null,null,null,null,null,null));
         });
     }
@@ -150,6 +153,6 @@ public class PublicImportStore {
         jdbc.sql("UPDATE shelter.public_import_control SET enabled=false,last_error=:e,updated_at=now() WHERE lease_token=:t")
             .param("t",token).param("e",code).update();
     }
-    public void controlError(UUID token,String code) {jdbc.sql("UPDATE shelter.public_import_control SET last_error=:e,next_scan_at=now()+interval '30 minutes',updated_at=now() WHERE lease_token=:t").param("e",code).param("t",token).update();}
+    public void controlError(UUID token,String code) {jdbc.sql("UPDATE shelter.public_import_control SET last_error=:e,page_no=1,next_scan_at=now()+interval '30 minutes',updated_at=now() WHERE lease_token=:t").param("e",code).param("t",token).update();}
     public void release(UUID token) {jdbc.sql("UPDATE shelter.public_import_control SET lease_token=NULL,lease_until=NULL WHERE lease_token=:t").param("t",token).update();}
 }

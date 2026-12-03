@@ -114,7 +114,7 @@ SELECT json_build_object(
         from datetime import timedelta
         today=datetime.now(ZoneInfo('Asia/Seoul')).date()
         params={'serviceKey':urllib.parse.unquote(env['DATA_GO_KR_SERVICE_KEY']),'upkind':'417000','state':'protect',
-                'care_reg_no':probe['care'],'bgnde':(today-timedelta(days=7)).strftime('%Y%m%d'),'endde':today.strftime('%Y%m%d'),
+                'care_reg_no':probe['care'],'bgnde':(today-timedelta(days=6)).strftime('%Y%m%d'),'endde':today.strftime('%Y%m%d'),
                 'pageNo':'1','numOfRows':'20','_type':'json'}
         STEP='government_discovery'
         source=get_json(opener,'https://apis.data.go.kr/1543061/abandonmentPublicService_v2/abandonmentPublic_v2?'+urllib.parse.urlencode(params))
