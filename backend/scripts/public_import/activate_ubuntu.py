@@ -131,7 +131,7 @@ SELECT json_build_object(
         actor,scope=probe['scope']['user'],probe['scope']['shelter']
         audit=query("""BEGIN;
 INSERT INTO shelter.asset_source_permissions(id,shelter_id,source_key,source_kind,permission_note,derivatives_allowed,pixellab_allowed,auto_generate,recorded_by)
-VALUES ("""+','.join([literal(permission),literal(scope),"'public-api-auto-v1'","'SHELTER'",literal('사용자의 2026-12-03 공식 API 신규 보호 강아지 자동 수집·원본 저장·PixelLab 전송·도트 생성·자동 승인 후 공개 요청. 기존 승인·공개 보호소 한정, 하루 신규 10마리, 꼬리 제외, 미관 경고 보존, 재생성 금지. 원문 전재이며 직접 관찰로 표시하지 않음.'),"true","true","false",literal(actor)])+""")
+VALUES ("""+','.join([literal(permission),literal(scope),"'public-api-auto-v1'","'SHELTER'",literal('사용자의 2026-12-03 공식 API 신규 보호 강아지 자동 수집·원본 저장·PixelLab 전송·도트 생성 완료 즉시 공개 요청. 기존 승인·공개 보호소 한정, 하루 신규 10마리, 꼬리 제외, 미관 경고 보존, 재생성 금지. 원문 전재이며 직접 관찰로 표시하지 않음.'),"true","true","false",literal(actor)])+""")
 ON CONFLICT(id) DO NOTHING;
 DO $g$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM shelter.asset_source_permissions WHERE id="""+literal(permission)+""" AND shelter_id="""+literal(scope)+""" AND source_key='public-api-auto-v1' AND revoked_at IS NULL AND derivatives_allowed AND pixellab_allowed AND NOT auto_generate)
@@ -149,7 +149,7 @@ SELECT json_build_object('permission_id',"""+literal(permission)+""",'public_she
             sql("UPDATE shelter.public_import_control SET enabled=false,last_error='ACTIVATION_ROLLED_BACK';",db=database)
             subprocess.run(['systemctl','restart','shelterconnect-backend.service'],check=True,capture_output=True,timeout=90);health();raise
         publish({'phase':'enabled','deployed_commit':expected,'daily_limit':10,'public_shelters':probe['public_shelters'],
-                 'serial_imports':True,'tail_wag_enabled':False,'visual_findings':'warnings','remaining_generations':remaining,
+                 'serial_imports':True,'tail_wag_enabled':False,'publication_mode':'GENERATION_COMPLETE','approval_required':False,'visual_findings':'warnings','remaining_generations':remaining,
                  'backend_health':'UP','operator_audit':str(ROOT)})
 
 

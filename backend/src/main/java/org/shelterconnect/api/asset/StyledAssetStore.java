@@ -75,6 +75,30 @@ public class StyledAssetStore {
             insert(id,ordinal++,action.toLowerCase(Locale.ROOT)+"-"+direction,action,direction);
         return job(id);
     }
+    /** Internal automatic-import path: opt in atomically before the worker can see a new job. */
+    @Transactional public Job requestImmediatePublication(UUID subject,UUID dog,JsonNode body) {
+        var j=request(subject,dog,body);
+        if(jdbc.sql("""
+            SELECT i.animal_id FROM shelter.public_import_items i JOIN shelter.asset_jobs j ON j.dog_id=i.dog_id
+            WHERE j.id=:id AND i.dog_id=:dog AND i.stage='BEHAVIOR_READY' AND i.job_id IS NULL AND i.permission_id=j.permission_id
+            """).param("id",j.id()).param("dog",dog).query(String.class).optional().isEmpty())throw new AssetException(409,"IMPORT_SCOPE_REQUIRED");
+        if(!StyledVisualWarnings.enabled(j.qualityPolicy()) || j.qualityPolicy().path("referenceOnly").asBoolean()
+            || !j.status().equals("QUEUED") || j.steps().stream().anyMatch(step->!step.status().equals("PENDING")))
+            throw new AssetException(409,"IMPORT_PUBLICATION_POLICY_REQUIRED");
+        jdbc.sql("UPDATE shelter.asset_jobs SET quality_policy=quality_policy || jsonb_build_object('publicationMode',:mode) WHERE id=:id")
+            .param("mode",StyledGenerationPublication.VERSION).param("id",j.id()).update();
+        return job(j.id());
+    }
+    /** No approval state is needed by the importer: completed files become deliverable here. */
+    @Transactional public Job completedForPublication(UUID subject,UUID dog,UUID id) {
+        access.requireDogForWrite(subject,dog);lock(id);legacy.valid(id,true);var j=job(id);
+        if(!j.dogId().equals(dog) || jdbc.sql("SELECT animal_id FROM shelter.public_import_items WHERE dog_id=:d AND job_id=:j AND stage='QUEUED'")
+            .param("d",dog).param("j",id).query(String.class).optional().isEmpty())throw new AssetException(409,"IMPORT_SCOPE_REQUIRED");
+        if(!Set.of("QUEUED","RUNNING","REVIEW").contains(j.status()) || !j.complete())return j;
+        if(!StyledGenerationPublication.enabled(j.qualityPolicy()))throw new AssetException(409,"IMPORT_PUBLICATION_POLICY_REQUIRED");
+        if(jdbc.sql("SELECT coalesce(lease_until>now(),false) FROM shelter.asset_jobs WHERE id=:id").param("id",id).query(Boolean.class).single())return null;
+        finishPack(j);return job(id);
+    }
     /** Append confirmed missing actions to a private approved pack without touching its saved pixels. */
     @Transactional public Job extendActions(UUID subject,UUID dog,UUID id,JsonNode body) {
         var actor=access.requireDogForWrite(subject,dog);properties.requireEnabled();
@@ -833,11 +857,13 @@ public class StyledAssetStore {
             && policy.path("rulesSha256").asText().equals(step.qualityReport().path("rulesSha256").asText());
     }
     private boolean seedQualityPassed(Job j) {
+        if(StyledGenerationPublication.enabled(j.qualityPolicy()))return StyledGenerationPublication.seed(j);
         if(StyledVisualWarnings.enabled(j.qualityPolicy()))return StyledVisualWarnings.seed(j,json);
         var step=j.steps().getFirst();return StyledSeedQualityAgent.passed(step.qualityReport(),step.result()==null?json.createObjectNode():step.result().path("hashes"),j.qualityPolicy());
     }
     private boolean qualityPassed(Job j) {if(StyledVisualWarnings.enabled(j.qualityPolicy()))return StyledVisualWarnings.pack(j,json);return seedQualityPassed(j) && (j.qualityPolicy()==null || j.steps().stream().skip(1).allMatch(s->s.qualityReport()!=null && s.qualityReport().path("passed").asBoolean()));}
     private boolean automaticSeedPassed(Job j) {
+        if(StyledGenerationPublication.enabled(j.qualityPolicy()))return StyledGenerationPublication.seed(j);
         if(!StyledAutoApproval.seed(j,json) || !lessonsBound(j.id(),true))return false;
         String expected=jdbc.sql("SELECT styled_input->>'sourcePhotoSha256' FROM shelter.asset_jobs WHERE id=:id")
             .param("id",j.id()).query(String.class).single();
@@ -853,8 +879,12 @@ public class StyledAssetStore {
             """).param("id",id).param("seedOnly",seedOnly).query(Integer.class).single()==0;
     }
     private void approveSeeds(Job j) {
+        JsonNode evidence;
+        if(StyledGenerationPublication.enabled(j.qualityPolicy())) {
+            evidence=StyledGenerationPublication.seedBinding(j,json,j.qualityPolicy().at("/photoPreparation/photoSha256").asText());
+        } else evidence=StyledAutoApproval.seedEvidence(j,json);
         jdbc.sql("UPDATE shelter.asset_jobs SET seed_review=CAST(:r AS jsonb) WHERE id=:id")
-            .param("r",json.writeValueAsString(StyledAutoApproval.seedEvidence(j,json))).param("id",j.id()).update();
+            .param("r",json.writeValueAsString(evidence)).param("id",j.id()).update();
     }
     private Job normalizeRawEvidence(Job j) {
         for(var step:j.steps().subList(1,j.steps().size())) {
@@ -874,6 +904,18 @@ public class StyledAssetStore {
         return job(j.id());
     }
     private void finishPack(Job j) {
+        if(StyledGenerationPublication.enabled(j.qualityPolicy())) {
+            if(!StyledGenerationPublication.pack(j)){status(j.id(),"FAILED","IMPORT_GENERATED_FILES_INVALID");return;}
+            if(j.seedReview()==null || !j.seedReview().path("hashes").equals(j.steps().getFirst().result().path("hashes"))) {
+                approveSeeds(j);j=job(j.id());
+            }
+            jdbc.sql("""
+                UPDATE shelter.asset_jobs SET status='APPROVED',quality_approval=CAST(:e AS jsonb),reviewed_by=NULL,
+                  reviewed_at=now(),failure_code=NULL,lease_token=NULL,lease_until=NULL WHERE id=:id
+                """).param("e",StyledGenerationPublication.delivery(j,json).toString()).param("id",j.id()).update();
+            jdbc.sql("UPDATE shelter.public_import_items SET next_run_at=now() WHERE job_id=:id AND stage='QUEUED'")
+                .param("id",j.id()).update();return;
+        }
         if(!StyledVisualWarnings.enabled(j.qualityPolicy()) && automaticSeedPassed(j) && j.complete() && qualityPassed(j))j=normalizeRawEvidence(j);
         if(automaticSeedPassed(j) && StyledAutoApproval.pack(j,json) && lessonsBound(j.id(),false)) {
             jdbc.sql("""
