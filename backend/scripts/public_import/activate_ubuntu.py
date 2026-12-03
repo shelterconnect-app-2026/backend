@@ -153,6 +153,35 @@ SELECT json_build_object('permission_id',"""+literal(permission)+""",'public_she
                  'backend_health':'UP','operator_audit':str(ROOT)})
 
 
+def observe_first_result():
+    """Bounded, read-only receipt for the caller; importer operation does not depend on this monitor."""
+    sys.path.insert(0,'/opt/shelterconnect/tools/linux')
+    from server_ops import CONF,load,sql
+    database=load(CONF/'database-credentials.json')['app_database']
+    if not re.fullmatch(r'shelter_prod_[a-z0-9_]+',database):raise RuntimeError('Unexpected monitoring database')
+    base=json.loads((ROOT/'status.json').read_text())
+    if base.get('phase') not in ['enabled','already_enabled']:return
+    for _ in range(180):
+        rows=[line for line in sql("""BEGIN READ ONLY;
+SELECT json_build_object(
+ 'enabled',(SELECT enabled FROM shelter.public_import_control WHERE singleton),
+ 'last_error',(SELECT last_error FROM shelter.public_import_control WHERE singleton),
+ 'last_scan_at',(SELECT last_scan_at FROM shelter.public_import_control WHERE singleton),
+ 'stages',(SELECT coalesce(json_object_agg(stage,n),'{}'::json) FROM
+   (SELECT stage,count(*) n FROM shelter.public_import_items GROUP BY stage) q),
+ 'recent',(SELECT coalesce(json_agg(q),'[]'::json) FROM
+   (SELECT animal_id,stage,dog_id,job_id,failure_code,updated_at FROM shelter.public_import_items ORDER BY updated_at DESC LIMIT 10) q)
+);ROLLBACK;""",db=database).splitlines() if line.startswith('{')]
+        if len(rows)!=1:raise RuntimeError('Unexpected bounded monitoring result')
+        progress=json.loads(rows[0]);base['verification']='observing_first_result';base['progress']=progress
+        if progress['stages'].get('PUBLISHED',0)>0:base['verification']='first_dog_published'
+        elif not progress['enabled']:base['verification']='needs_attention'
+        publish(base)
+        if base['verification']!='observing_first_result':return
+        time.sleep(15)
+    base['verification']='first_result_pending';publish(base)
+
+
 def launch(expected):
     if ROOT.exists() and (ROOT/'status.json').exists():
         previous=json.loads((ROOT/'status.json').read_text())
@@ -161,7 +190,7 @@ def launch(expected):
     ROOT.mkdir(parents=True,mode=0o700,exist_ok=True)
     atomic(ROOT/'activate.py',Path(__file__).read_bytes())
     publish({'phase':'starting','expected_commit':expected})
-    subprocess.run(['systemd-run','--no-block','--unit='+UNIT,'--collect','--property=Type=oneshot','--property=RuntimeMaxSec=15min',
+    subprocess.run(['systemd-run','--no-block','--unit='+UNIT,'--collect','--property=Type=oneshot','--property=RuntimeMaxSec=65min',
                     '/usr/bin/python3','-I',str(ROOT/'activate.py'),'--expected-commit',expected,'--worker'],check=True,capture_output=True,timeout=15)
     print(json.dumps({'phase':'started','status_file':str(REPORT),'unit':UNIT},indent=2))
 
@@ -171,6 +200,8 @@ if __name__=='__main__':
     if os.geteuid()!=0:raise SystemExit('Run with sudo; secrets stay in the root-only configuration.')
     if not re.fullmatch(r'[0-9a-f]{40}',args.expected_commit):raise SystemExit('Exact reviewed commit required')
     if args.worker:
-        try:perform(args.expected_commit)
+        try:
+            perform(args.expected_commit)
+            observe_first_result()
         except Exception as failure:publish({'phase':'needs_attention','step':STEP,'error_type':type(failure).__name__,'http_status':getattr(failure,'code',None) if isinstance(getattr(failure,'code',None),int) else None})
     else:launch(args.expected_commit)
