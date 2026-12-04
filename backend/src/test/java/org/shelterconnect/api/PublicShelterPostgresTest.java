@@ -32,6 +32,18 @@ class PublicShelterPostgresTest {
     void lease() throws SQLException {exec("UPDATE shelter.public_shelter_sync_control SET lease_token=?,lease_until=now()+interval '15 minutes'",token);}
     String apply(String records) throws SQLException {return one("SELECT shelter.refresh_public_shelters(?,'directory-test',?::jsonb)::text",token,records);}
     void runtime() throws SQLException {exec("SET LOCAL ROLE shelter_runtime");}
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="PUBLIC_SHELTER_CAPTURE",matches=".+")
+    void capturedGovernmentDirectoryIsStoredOnceWithMapsAndNoAnimalChanges() throws Exception {
+        var file=java.nio.file.Path.of(System.getenv("PUBLIC_SHELTER_CAPTURE")).resolveSibling("normalized-shelters.json");
+        String records=java.nio.file.Files.readString(file);var rows=json.readTree(records);
+        int dogs=Integer.parseInt(one("SELECT count(*) FROM shelter.dogs"));runtime();
+        assertThat(json.readTree(apply(records)).path("shelters").asInt()).isEqualTo(rows.size());
+        assertThat(one("SELECT count(*) FROM shelter.dogs")).isEqualTo(Integer.toString(dogs));
+        assertThat(one("SELECT count(*) FROM shelter.public_shelter_sources WHERE care_reg_no IN (SELECT x->>'careRegNo' FROM jsonb_array_elements(?::jsonb) x)",records)).isEqualTo(Integer.toString(rows.size()));
+        assertThat(one("SELECT count(*) FROM shelter.shelter_maps WHERE shelter_id IN (SELECT shelter_id FROM shelter.public_shelter_sources WHERE care_reg_no IN (SELECT x->>'careRegNo' FROM jsonb_array_elements(?::jsonb) x))",records)).isEqualTo(Integer.toString(rows.size()*3));
+        exec("RESET ROLE");lease();runtime();assertThat(json.readTree(apply(records)).path("added").asInt()).isZero();
+    }
     @Test void runtimeAddsOfficialSheltersPubliclyWithMapsButNoMembershipOrGeneration() throws Exception {
         runtime();var result=json.readTree(apply(records(care,"신규 보호소")));
         assertThat(result.path("added").asInt()).isEqualTo(1);

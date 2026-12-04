@@ -42,5 +42,6 @@ class PublicShelterCapturedDirectoryTest {
         assertThat(snapshot.records()).hasSize(capture.path("distinct_shelters").asInt());
         assertThat(snapshot.sourceRows()).isEqualTo(capture.path("rows").asInt());
         assertThat(recorded).isEmpty();verify(http,times(count)).send(any(),any());
+        Files.writeString(Path.of(System.getenv("PUBLIC_SHELTER_CAPTURE")).resolveSibling("normalized-shelters.json"),json.writeValueAsString(snapshot.records()));
     }
 }

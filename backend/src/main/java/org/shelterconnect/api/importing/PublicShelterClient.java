@@ -43,7 +43,8 @@ public class PublicShelterClient {
                 String parent=district.path("uprCd").asText();
                 // The live directory also returns the province itself without uprCd.
                 if(!(upper.equals(parent) || parent.isBlank() && upper.equals(lower)) || !districtIds.add(lower))throw unavailable();
-                String lowerName=text(district,"orgdownNm",100,true);
+                // Some virtual jurisdictions (e.g. home foster care) omit their label.
+                String lowerName=text(district,"orgdownNm",100,false);
                 for(var row:all("shelter_v2",Map.of("upr_cd",upper,"org_cd",lower),deadline)) {
                     String care=row.path("careRegNo").asText();if(!care.matches("[0-9]{15}"))throw unavailable();
                     String name=text(row,"careNm",120,true);sourceRows++;

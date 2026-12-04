@@ -56,12 +56,14 @@ class PublicShelterClientTest {
         });
         assertThat(client.fetchAll().records()).hasSize(101);
     }
-    @Test void provinceWideShelterEntriesHaveNoParentCodeInTheActualDirectory() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+    void provinceWideAndUnnamedVirtualJurisdictionsAreValidInTheActualDirectory(boolean provinceWide) throws Exception {
         when(http.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any())).thenAnswer(call->{
             String uri=((HttpRequest)call.getArgument(0)).uri().toString();
             if(uri.contains("/sido_v2"))return response(page(1,1,row("orgCd","6110000","orgdownNm","서울특별시")));
-            if(uri.contains("/sigungu_v2"))return response(page(1,1,row("orgCd","6110000","orgdownNm","서울특별시")));
-            assertThat(uri).contains("org_cd=6110000","upr_cd=6110000");
+            if(uri.contains("/sigungu_v2"))return response(page(1,1,provinceWide?row("orgCd","6110000","orgdownNm","서울특별시"):row("uprCd","6110000","orgCd","6119999")));
+            assertThat(uri).contains("org_cd="+(provinceWide?"6110000":"6119999"),"upr_cd=6110000");
             return response(page(1,1,row("careRegNo","311322202600001","careNm","광역 보호소")));
         });
         assertThat(client.fetchAll().records()).hasSize(1);
