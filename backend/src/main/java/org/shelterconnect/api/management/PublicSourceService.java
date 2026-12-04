@@ -68,6 +68,7 @@ public class PublicSourceService {
         jdbc.sql("SELECT shelter.link_public_animal(:dog,:version,CAST(:record AS jsonb),:fetched)")
             .param("dog",dog).param("version",version.atOffset(ZoneOffset.UTC)).param("record",record.toString())
             .param("fetched",OffsetDateTime.now(ZoneOffset.UTC)).query(UUID.class).single();
+        jdbc.sql("SELECT shelter.refresh_public_shelter_details(:dog)").param("dog",dog).query().singleRow();
     }
     RuntimeException translate(DataAccessException failure) {
         String message=Objects.toString(failure.getMostSpecificCause().getMessage(),"");

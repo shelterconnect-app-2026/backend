@@ -21,6 +21,6 @@ public class PublicImportController {
     @GetMapping("/v1/operations/public-import")
     public Item<Map<String,Object>> status(@AuthenticationPrincipal Jwt jwt) {
         if(!"OPERATOR".equals(accounts.profile(UUID.fromString(jwt.getSubject())).role()))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        return new Item<>(Map.of("switchEnabled",switchEnabled,"publicationMode","GENERATION_COMPLETE","discoveryScope","ALL_CURRENTLY_PROTECTED","approvalRequired",false,"queue",store.status()));
+        return new Item<>(Map.of("switchEnabled",switchEnabled,"publicationMode","GENERATION_COMPLETE","discoveryScope","RECENT_THREE_MONTHS_PROTECTED","lookbackMonths",3,"approvalRequired",false,"queue",store.status()));
     }
 }

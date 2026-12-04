@@ -5,6 +5,10 @@ spec=importlib.util.spec_from_file_location('activation',Path(__file__).with_nam
 activation=importlib.util.module_from_spec(spec);spec.loader.exec_module(activation)
 
 class ActivationTest(unittest.TestCase):
+    def test_three_calendar_months_match_the_server_at_year_and_leap_day_boundaries(self):
+        from datetime import date
+        for end,start in [('2026-12-04','2026-09-04'),('2026-01-01','2025-10-01'),('2026-05-31','2026-02-28'),('2024-05-31','2024-02-29')]:
+            self.assertEqual(activation.discovery_start(date.fromisoformat(end)),date.fromisoformat(start))
     def test_flags_preserve_unrelated_keys_and_do_not_duplicate_settings(self):
         original=b'# existing\nPIXELLAB_API_KEY=private-existing\nASSET_WORKER_ENABLED=false\nPUBLIC_ANIMAL_IMPORT_ENABLED=false\nOTHER=value\n'
         result=activation.merge_flags(original,activation.FLAGS)

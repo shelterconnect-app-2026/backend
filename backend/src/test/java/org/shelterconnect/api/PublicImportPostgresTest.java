@@ -95,7 +95,9 @@ class PublicImportPostgresTest {
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.control.dailyLimit").value(10))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.publicationMode").value("GENERATION_COMPLETE"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.approvalRequired").value(false))
-            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.discoveryScope").value("ALL_CURRENTLY_PROTECTED"));
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.discoveryScope").value("RECENT_THREE_MONTHS_PROTECTED"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.lookbackMonths").value(3))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.shelterSync").exists());
     }
     @Test void newSourceRunsThroughRealRegistrationPhotoEvidenceBehaviorAndOneNoTailJob() {
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status->{

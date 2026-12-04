@@ -132,6 +132,8 @@ public class PublicImportStore {
             SELECT json_build_object(
               'control',(SELECT json_build_object('enabled',enabled,'dailyLimit',daily_limit,'dailyLimitUnlimited',daily_limit=0,'lastScanAt',last_scan_at,
                 'nextScanAt',next_scan_at,'lastError',last_error) FROM shelter.public_import_control WHERE singleton),
+              'shelterSync',(SELECT json_build_object('lastSuccessAt',last_success_at,'nextRunAt',next_run_at,
+                'lastError',last_error,'running',lease_until>now(),'result',result) FROM shelter.public_shelter_sync_control WHERE singleton),
               'stages',(SELECT coalesce(json_object_agg(stage,n),'{}'::json) FROM
                 (SELECT stage,count(*) n FROM shelter.public_import_items GROUP BY stage) counts),
               'recent',(SELECT coalesce(json_agg(x),'[]'::json) FROM
