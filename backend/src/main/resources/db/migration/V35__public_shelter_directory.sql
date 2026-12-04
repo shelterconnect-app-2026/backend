@@ -110,6 +110,17 @@ END $$;
 REVOKE ALL ON FUNCTION shelter.refresh_public_shelter_details(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION shelter.refresh_public_shelter_details(uuid) TO shelter_runtime;
 
+-- Also remove inherited default ACLs on hosted/restored clusters. These roles do
+-- not exist on every self-hosted server; never create them just for this feature.
+DO $$ DECLARE api_role text; BEGIN
+    FOREACH api_role IN ARRAY ARRAY['anon','authenticated'] LOOP
+        IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=api_role) THEN
+            EXECUTE format('REVOKE ALL ON shelter.public_shelter_sync_control,shelter.public_shelter_sources FROM %I',api_role);
+            EXECUTE format('REVOKE ALL ON FUNCTION shelter.refresh_public_shelters(uuid,text,jsonb),shelter.refresh_public_shelter_details(uuid) FROM %I',api_role);
+        END IF;
+    END LOOP;
+END $$;
+
 -- The former 1900-start query returned false-empty results. Restart only discovery
 -- with the new three-month window; never replay registered/paid/completed jobs.
 UPDATE shelter.public_import_control SET care_cursor='',page_no=1,scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date,
