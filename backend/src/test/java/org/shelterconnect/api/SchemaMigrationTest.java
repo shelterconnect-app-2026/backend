@@ -101,7 +101,7 @@ class SchemaMigrationTest {
 	@Test
 	void migrationCanRunAgainWithoutChangingTheSchema() {
 		assertThat(flyway.migrate().migrationsExecuted).isZero();
-		assertThat(flyway.info().current().getVersion().toString()).isEqualTo("34");
+		assertThat(flyway.info().current().getVersion().toString()).isEqualTo("35");
 	}
 
 	@ParameterizedTest
@@ -120,7 +120,7 @@ class SchemaMigrationTest {
 	@Test
 	void allBusinessTablesHaveRowSecurityEnabled() throws Exception {
 		assertThat(number("SELECT count(*) FROM pg_tables WHERE schemaname = 'shelter' AND tablename <> 'flyway_schema_history' AND rowsecurity"))
-				.isEqualTo(42);
+				.isEqualTo(44);
 	}
 
 	@ParameterizedTest

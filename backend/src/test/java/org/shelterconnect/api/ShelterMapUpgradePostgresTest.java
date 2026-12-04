@@ -51,7 +51,7 @@ class ShelterMapUpgradePostgresTest {
                         sql.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA shelter GRANT EXECUTE ON FUNCTIONS TO anon, authenticated");
                     }
                     var after = Flyway.configure().dataSource(url,user,password).schemas("shelter").defaultSchema("shelter").load();
-                    assertThat(after.migrate().migrationsExecuted).isEqualTo(34 - fromVersion);
+                    assertThat(after.migrate().migrationsExecuted).isEqualTo(35 - fromVersion);
                     assertThat(after.migrate().migrationsExecuted).isZero();
                     try (var rows = sql.executeQuery("""
                             SELECT (SELECT count(*) FROM shelter.map_templates),
@@ -73,6 +73,9 @@ class ShelterMapUpgradePostgresTest {
                                 assertThat(grants.getBoolean(1)).isFalse();
                                 assertThat(grants.getBoolean(2)).isFalse();
                                 assertThat(grants.getBoolean(3)).isFalse();
+                            }
+                            try (var grants = sql.executeQuery("SELECT has_table_privilege('"+role+"','shelter.public_shelter_sources','SELECT'), has_table_privilege('"+role+"','shelter.public_shelter_sync_control','UPDATE'), has_function_privilege('"+role+"','shelter.refresh_public_shelters(uuid,text,jsonb)','EXECUTE'), has_function_privilege('"+role+"','shelter.refresh_public_shelter_details(uuid)','EXECUTE')")) {
+                                grants.next();for(int column=1;column<=4;column++)assertThat(grants.getBoolean(column)).isFalse();
                             }
                         }
                     }

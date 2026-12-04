@@ -41,9 +41,10 @@ public class PublicAnimalClient {
         if(start==null || end==null || start.isBefore(end.minusDays(31)))throw unavailable();
         return discoverRange(care,start,end,page);
     }
-    /** Explicit full rescue-date range avoids the government's implicit recent-date filter. */
+    /** Pin a calendar-three-month window; very old start dates can silently return no data. */
     public Page discoverProtected(String care,LocalDate end,int page) {
-        return discoverRange(care,LocalDate.of(1900,1,1),end,page);
+        if(end==null)throw unavailable();
+        return discoverRange(care,end.minusMonths(3),end,page);
     }
     private Page discoverRange(String care,LocalDate start,LocalDate end,int page) {
         requireKey();

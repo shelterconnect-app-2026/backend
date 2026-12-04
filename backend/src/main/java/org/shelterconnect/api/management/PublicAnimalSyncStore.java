@@ -74,6 +74,8 @@ public class PublicAnimalSyncStore {
                 .param("dog",work.dogId()).param("token",work.token()).update();
             if(record!=null && error==null) jdbc.sql("UPDATE shelter.public_animal_sources SET source_record=CAST(:record AS jsonb),fetched_at=:checked WHERE dog_id=:dog")
                 .param("record",record.toString()).param("checked",utc(checked)).param("dog",work.dogId()).update();
+            if(record!=null && error==null && work.careRegNo().equals(record.path("careRegNo").asText()))
+                jdbc.sql("SELECT shelter.refresh_public_shelter_details(:dog)").param("dog",work.dogId()).query().singleRow();
             if(hide) jdbc.sql("UPDATE shelter.dogs SET is_public=false,adoption_status=CASE WHEN :preserve AND adoption_status='ADOPTED' THEN adoption_status ELSE :adoption END WHERE id=:dog")
                 .param("adoption","종료(입양)".equals(process)?"ADOPTED":"PAUSED")
                 .param("preserve",process==null || !process.startsWith("종료(")).param("dog",work.dogId()).update();

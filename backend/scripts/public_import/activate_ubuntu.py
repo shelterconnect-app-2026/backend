@@ -5,6 +5,7 @@ The application schedules subsequent work under a recorded source permission.
 """
 import argparse
 from datetime import datetime, timezone
+import calendar
 import hashlib
 import json
 import os
@@ -31,6 +32,10 @@ FLAGS={'PUBLIC_ANIMAL_IMPORT_ENABLED':'true','ASSET_GENERATION_ENABLED':'true','
 
 def literal(value):return "'"+str(value).replace("'","''")+"'"
 def stamp():return datetime.now(timezone.utc).isoformat()
+def discovery_start(today):
+    month=today.year*12+today.month-1-3
+    year,zero_based_month=divmod(month,12)
+    return today.replace(year=year,month=zero_based_month+1,day=min(today.day,calendar.monthrange(year,zero_based_month+1)[1]))
 def parse_sql_json(raw):
     # psql -At emits transaction command tags; json_agg may span physical lines.
     # Parse the entire single JSON value rather than only its first line.
@@ -103,7 +108,7 @@ def perform(expected):
         provider='sb:'+hashlib.sha256((env['SUPABASE_URL'].rstrip('/')+'/auth/v1').encode()).hexdigest()[:32]
         probe=query("""BEGIN READ ONLY;
 SELECT json_build_object(
- 'v34',EXISTS(SELECT 1 FROM shelter.flyway_schema_history WHERE version='34' AND success),
+ 'v35',EXISTS(SELECT 1 FROM shelter.flyway_schema_history WHERE version='35' AND success),
  'control',(SELECT row_to_json(c) FROM shelter.public_import_control c),
  'active_jobs',(SELECT count(*) FROM shelter.asset_jobs WHERE status IN ('QUEUED','RUNNING','OUTCOME_UNKNOWN')),
  'scope',(SELECT json_build_object('user',a.id,'shelter',p.shelter_id) FROM shelter.asset_source_permissions p
@@ -116,12 +121,12 @@ SELECT json_build_object(
  'care',(SELECT min(public_care_reg_no) FROM shelter.shelters WHERE is_public AND approval_status='APPROVED'),
  'public_shelters',(SELECT count(*) FROM shelter.shelters WHERE is_public AND approval_status='APPROVED' AND public_care_reg_no IS NOT NULL)
 );ROLLBACK;""")
-        if not probe['v34'] or not probe['scope'] or not probe['care']:raise RuntimeError('Migration, authorized management identity or public shelter is missing')
+        if not probe['v35'] or not probe['scope'] or not probe['care']:raise RuntimeError('Migration, authorized management identity or public shelter is missing')
         if probe['control']['daily_limit']!=0:raise RuntimeError('Unlimited admission migration is not applied')
         if probe['control']['enabled'] and all(env.get(k)==v for k,v in FLAGS.items()):
             health()
             publish({'phase':'already_enabled','deployed_commit':expected,'daily_limit':0,'daily_limit_unlimited':True,
-                     'publication_mode':'GENERATION_COMPLETE','approval_required':False,'discovery_scope':'ALL_CURRENTLY_PROTECTED',
+                     'publication_mode':'GENERATION_COMPLETE','approval_required':False,'discovery_scope':'RECENT_THREE_MONTHS_PROTECTED','lookback_months':3,
                      'serial_imports':True,'tail_wag_enabled':False,'visual_findings':'warnings','backend_health':'UP'});return
         if probe['active_jobs']:raise RuntimeError('Settle unrelated queued or unknown jobs before enabling the shared worker')
         STEP='provider_balance'
@@ -133,7 +138,7 @@ SELECT json_build_object(
         from zoneinfo import ZoneInfo
         today=datetime.now(ZoneInfo('Asia/Seoul')).date()
         params={'serviceKey':urllib.parse.unquote(env['DATA_GO_KR_SERVICE_KEY']),'upkind':'417000','state':'protect',
-                'care_reg_no':probe['care'],'bgnde':'19000101','endde':today.strftime('%Y%m%d'),
+                'care_reg_no':probe['care'],'bgnde':discovery_start(today).strftime('%Y%m%d'),'endde':today.strftime('%Y%m%d'),
                 'pageNo':'1','numOfRows':'20','_type':'json'}
         STEP='government_discovery'
         source=get_json(opener,'https://apis.data.go.kr/1543061/abandonmentPublicService_v2/abandonmentPublic_v2?'+urllib.parse.urlencode(params))
@@ -165,7 +170,7 @@ SELECT json_build_object('permission_id',"""+literal(permission)+""",'public_she
             atomic(envfile,original,stat.S_IMODE(info.st_mode));os.chown(envfile,info.st_uid,info.st_gid)
             sql("UPDATE shelter.public_import_control SET enabled=false,last_error='ACTIVATION_ROLLED_BACK';",db=database)
             subprocess.run(['systemctl','restart','shelterconnect-backend.service'],check=True,capture_output=True,timeout=90);health();raise
-        publish({'phase':'enabled','deployed_commit':expected,'daily_limit':0,'daily_limit_unlimited':True,'discovery_scope':'ALL_CURRENTLY_PROTECTED','public_shelters':probe['public_shelters'],
+        publish({'phase':'enabled','deployed_commit':expected,'daily_limit':0,'daily_limit_unlimited':True,'discovery_scope':'RECENT_THREE_MONTHS_PROTECTED','lookback_months':3,'public_shelters':probe['public_shelters'],
                  'serial_imports':True,'tail_wag_enabled':False,'publication_mode':'GENERATION_COMPLETE','approval_required':False,'visual_findings':'warnings','remaining_generations':remaining,
                  'backend_health':'UP','operator_audit':str(ROOT)})
 

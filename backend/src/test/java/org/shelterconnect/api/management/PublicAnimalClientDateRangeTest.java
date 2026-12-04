@@ -54,17 +54,30 @@ class PublicAnimalClientDateRangeTest {
         governmentResponds("20260101","20261202");
         assertThat(localMidnight.lookup(animal,"20261015")).isNotNull();
     }
-    @Test void protectedDiscoveryUsesAnExplicitWholeHistoryRangeAndAcceptsOldRescueDates() throws Exception {
+    @Test void protectedDiscoveryPinsThreeCalendarMonthsAndStillPaginatesPastOneHundred() throws Exception {
         when(http.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any())).thenAnswer(call->{
             HttpRequest request=call.getArgument(0);String query=request.uri().getRawQuery();
-            assertThat(query).contains("bgnde=19000101","endde=20261201","state=protect","care_reg_no=342418201300001","pageNo=101");
-            String payload="{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"totalCount\":2001,\"pageNo\":101,\"numOfRows\":20,\"items\":{\"item\":{\"desertionNo\":\"442418202501187\",\"upKindCd\":\"417000\",\"careRegNo\":\"342418201300001\",\"happenDt\":\"20250110\",\"processState\":\"보호중\"}}}}}";
+            assertThat(query).contains("bgnde=20260901","endde=20261201","state=protect","care_reg_no=342418201300001","pageNo=101");
+            String payload="{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"totalCount\":2001,\"pageNo\":101,\"numOfRows\":20,\"items\":{\"item\":{\"desertionNo\":\"442418202601187\",\"upKindCd\":\"417000\",\"careRegNo\":\"342418201300001\",\"happenDt\":\"20260901\",\"processState\":\"보호중\"}}}}}";
             HttpResponse<InputStream> response=mock(HttpResponse.class);when(response.statusCode()).thenReturn(200);
             when(response.body()).thenReturn(new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8)));return response;
         });
         var page=client.discoverProtected("342418201300001",LocalDate.of(2026,12,1),101);
         assertThat(page.records()).hasSize(1);assertThat(page.more()).isFalse();
-        assertThat(page.records().getFirst().path("happenDt").asText()).isEqualTo("20250110");
+        assertThat(page.records().getFirst().path("happenDt").asText()).isEqualTo("20260901");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"2026-01-01,20251001","2026-05-31,20260228","2024-05-31,20240229"})
+    void discoveryUsesCalendarMonthsAcrossYearsAndLeapDays(String end,String expectedStart) throws Exception {
+        var date=LocalDate.parse(end);var pinned=new PublicAnimalClient("key",new JsonMapper(),http,
+            Clock.fixed(date.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant(),ZoneId.of("Asia/Seoul")));
+        when(http.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any())).thenAnswer(call->{
+            var request=(HttpRequest)call.getArgument(0);assertThat(request.uri().getRawQuery()).contains("bgnde="+expectedStart);
+            String payload="{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"totalCount\":0,\"pageNo\":1,\"numOfRows\":20,\"items\":\"\"}}}";
+            HttpResponse<InputStream> response=mock(HttpResponse.class);when(response.statusCode()).thenReturn(200);
+            when(response.body()).thenReturn(new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8)));return response;
+        });
+        assertThat(pinned.discoverProtected("342418201300001",date,1).records()).isEmpty();
+    }
 }
