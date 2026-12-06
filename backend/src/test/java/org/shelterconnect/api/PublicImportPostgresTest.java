@@ -42,14 +42,15 @@ class PublicImportPostgresTest {
         jdbc.update("INSERT INTO shelter.shelters(id,name,region,approval_status,reviewed_by,reviewed_at,is_public,public_care_reg_no) VALUES (?,'실제 보호소','test','APPROVED',?,now(),true,?)",shelter,actor,care);
         jdbc.update("INSERT INTO shelter.shelter_memberships(user_id,shelter_id,role,status) VALUES (?,?,'STAFF','ACTIVE')",actor,scope);
         jdbc.update("INSERT INTO shelter.asset_source_permissions(id,shelter_id,source_key,source_kind,permission_note,derivatives_allowed,pixellab_allowed,auto_generate,recorded_by) VALUES (?,?,'public-api-auto-v1','SHELTER','운영자 자동 수집 허가',true,true,false,?)",permission,scope,actor);
-        jdbc.update("UPDATE shelter.public_import_control SET enabled=true,permission_id=?,daily_limit=10,lease_token=NULL,lease_until=NULL,care_cursor=?,page_no=1,next_scan_at=now(),last_error=NULL",permission,care);
+        jdbc.update("UPDATE shelter.public_import_control SET enabled=true,permission_id=?,daily_limit=10,lease_token=NULL,lease_until=NULL,care_cursor=?,page_no=1,scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date,scan_anchor=(now() AT TIME ZONE 'Asia/Seoul')::date,next_priority_refresh_at=now()+interval '6 hours',next_scan_at=now(),last_error=NULL",permission,care);
         record=json.createObjectNode().put("desertionNo",animal).put("upKindCd","417000").put("careRegNo",care).put("careNm","실제 보호소")
             .put("careAddr","강원특별자치도 춘천시 테스트 주소").put("orgNm","강원특별자치도 춘천시").put("careTel","033-000-0000")
             .put("happenDt",LocalDate.now(ZoneId.of("Asia/Seoul")).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE))
             .put("processState","보호중").put("popfile1","https://openapi.animal.go.kr/photo.jpg").put("specialMark","사나움").put("kindNm","[개] 믹스견");
         when(government.configured()).thenReturn(true);when(government.fetch(animal)).thenReturn(record);
         when(government.lookup(eq(animal),anyString())).thenReturn(record);
-        when(government.discoverProtected(eq(care),any(),eq(1))).thenReturn(new PublicAnimalClient.Page(List.of(record),false));
+        when(government.discoverProtectedOn(any(),eq(1))).thenAnswer(call->new PublicAnimalClient.Page(
+            call.getArgument(0).equals(LocalDate.parse(record.path("happenDt").asText(),java.time.format.DateTimeFormatter.BASIC_ISO_DATE))?List.of(record):List.of(),false));
         var image=new BufferedImage(32,32,BufferedImage.TYPE_INT_RGB);var bytes=new ByteArrayOutputStream();ImageIO.write(image,"png",bytes);
         when(photoClient.fetch(anyString())).thenReturn(bytes.toByteArray());
         when(suggestions.suggest(anyList())).thenAnswer(inv->{
@@ -97,6 +98,8 @@ class PublicImportPostgresTest {
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.approvalRequired").value(false))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.discoveryScope").value("RECENT_THREE_MONTHS_PROTECTED"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.lookbackMonths").value(3))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.generationOrder").value("NEWEST_RESCUE_FIRST"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.discoveryOrder").value("NATIONAL_RESCUE_DATE_DESC"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queue.shelterSync").exists());
     }
     @Test void newSourceRunsThroughRealRegistrationPhotoEvidenceBehaviorAndOneNoTailJob() {
@@ -243,11 +246,13 @@ class PublicImportPostgresTest {
         assertThat(store.status().at("/control/dailyLimitUnlimited").asBoolean()).isTrue();
         store.release(w.token());
     }
-    @Test void anOlderProtectedDogUsesItsRecordedRescueDateWhenAdvancing() {
-        record.put("happenDt","20250110");tick();tick();
-        assertThat(stage()).isEqualTo("REGISTERED");
+    @Test void anOlderAlreadyGeneratedDogUsesItsRecordedRescueDateWhenPublishing() {
+        queued();generatedFixture();record.put("happenDt","20250110");
+        jdbc.update("UPDATE shelter.public_import_items SET source_record=jsonb_set(source_record,'{happenDt}','\"20250110\"') WHERE animal_id=?",animal);
+        when(government.lookup(animal,"20250110")).thenReturn(record);
+        tick();assertThat(stage()).isEqualTo("PUBLISHED");
         verify(government).lookup(animal,"20250110");
-        verify(government).discoverProtected(eq(care),any(),eq(1));
+        verify(government).discoverProtectedOn(any(),eq(1));
     }
     @Test void anIdenticalSubjectFromAnOldAuthenticationIssuerCannotAuthorizeAutomaticImports() {
         jdbc.update("UPDATE shelter.app_users SET auth_provider='sb:old-provider' WHERE id=?",actor);
@@ -255,15 +260,16 @@ class PublicImportPostgresTest {
         assertThat(jdbc.queryForObject("SELECT last_error FROM shelter.public_import_control",String.class)).isEqualTo("IMPORT_PERMISSION_REQUIRED");
         verifyNoInteractions(suggestions,photoClient,storage);
     }
-    @Test void interruptedGovernmentPaginationRestartsTheShelterPageWithoutAdvancingPastAnimals() {
+    @Test void interruptedGovernmentPaginationRestartsTheSameRescueDateWithoutAdvancingPastAnimals() {
         var w=store.claim();jdbc.update("UPDATE shelter.public_import_control SET page_no=3");
         store.controlError(w.token(),"IMPORT_SOURCE_UNAVAILABLE");store.release(w.token());
         assertThat(jdbc.queryForObject("SELECT page_no FROM shelter.public_import_control",Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT care_cursor FROM shelter.public_import_control",String.class)).isEqualTo(care);
+        assertThat(jdbc.queryForObject("SELECT scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date FROM shelter.public_import_control",Boolean.class)).isTrue();
         assertThat(jdbc.queryForObject("SELECT next_scan_at>now() FROM shelter.public_import_control",Boolean.class)).isTrue();
     }
-    @Test void endedOrUnapprovedSheltersAndRevokedPermissionsCannotReachPaidGeneration() {
-        tick();record.put("processState","종료(입양)");tick();
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"종료(입양)","종료(반환)","종료(안락사)","종료(자연사)"})
+    void endedOrUnapprovedSheltersAndRevokedPermissionsCannotReachPaidGeneration(String ended) {
+        tick();record.put("processState",ended);tick();
         assertThat(stage()).isEqualTo("SKIPPED");verifyNoInteractions(suggestions,photoClient,storage);
         assertThat(dog()).isNull();
         jdbc.update("UPDATE shelter.asset_source_permissions SET revoked_at=now() WHERE id=?",permission);
@@ -284,4 +290,68 @@ class PublicImportPostgresTest {
         })).hasMessage("IMPORT_CHECKPOINT_CHANGED");
         assertThat(stage()).isEqualTo("DISCOVERED");store.release(w.token());
     }
+    void discovered(String id,LocalDate date) {
+        var source=record.deepCopy().put("desertionNo",id).put("happenDt",date.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        jdbc.update("INSERT INTO shelter.public_import_items(animal_id,permission_id,source_record) VALUES (?,?,?::jsonb)",id,permission,source.toString());
+    }
+    LocalDate today(){return LocalDate.now(ZoneId.of("Asia/Seoul"));}
+    @Test void unscannedRecentDatesBlockAnOlderPreexistingQueueEntry() {
+        String old=PublicRegistrationPostgresTest.number();discovered(old,today().minusDays(50));
+        var w=store.claim();assertThat(w.animal()).isNull();
+        var scan=store.scan(w);assertThat(scan.date()).isEqualTo(today());
+        store.admit(w,scan,new PublicAnimalClient.Page(List.of(record),false));store.release(w.token());
+        var next=store.claim();assertThat(next.animal()).isEqualTo(animal);store.release(next.token());
+        assertThat(jdbc.queryForObject("SELECT stage FROM shelter.public_import_items WHERE animal_id=?",String.class,old)).isEqualTo("DISCOVERED");
+    }
+    @Test void discoveryDateRatherThanEnqueueOrderSelectsPendingAnimals() {
+        String old=PublicRegistrationPostgresTest.number();discovered(old,today().minusDays(10));discovered(animal,today());
+        jdbc.update("UPDATE shelter.public_import_items SET created_at=now()-interval '2 hours' WHERE animal_id=?",old);
+        var w=store.claim();assertThat(w.animal()).isEqualTo(animal);store.release(w.token());
+    }
+    @Test void alreadyStartedOlderAnimalAndItsWaitCannotBePreemptedByANewerOne() {
+        String old=PublicRegistrationPostgresTest.number();discovered(old,today().minusDays(60));discovered(animal,today());
+        jdbc.update("UPDATE shelter.public_import_items SET stage='REGISTERED',checkpoint='{\"resume\":true}' WHERE animal_id=?",old);
+        jdbc.update("UPDATE shelter.public_import_control SET next_priority_refresh_at=now()-interval '1 second'");
+        var w=store.claim();assertThat(w.animal()).isEqualTo(old);assertThat(w.checkpoint().path("resume").asBoolean()).isTrue();store.release(w.token());
+        jdbc.update("UPDATE shelter.public_import_items SET next_run_at=now()+interval '1 hour' WHERE animal_id=?",old);
+        var wait=store.claim();assertThat(wait.animal()).isEqualTo("WAIT");store.release(wait.token());
+        assertThat(jdbc.queryForObject("SELECT next_priority_refresh_at<now() FROM shelter.public_import_control",Boolean.class)).isTrue();
+    }
+    @Test void newestDatesAreRefreshedAfterSixHoursBeforeAnotherAnimalStarts() {
+        discovered(animal,today().minusDays(30));
+        jdbc.update("UPDATE shelter.public_import_control SET scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date-40,page_no=7,next_scan_at=now()+interval '1 hour',next_priority_refresh_at=now()-interval '1 second'");
+        var w=store.claim();assertThat(w.animal()).isNull();
+        var scan=store.scan(w);assertThat(scan.date()).isEqualTo(today());assertThat(scan.page()).isOne();
+        assertThat(jdbc.queryForObject("SELECT next_priority_refresh_at>now()+interval '5 hours' FROM shelter.public_import_control",Boolean.class)).isTrue();store.release(w.token());
+    }
+    @Test void nationalDatePagesAdmitOtherPublicSheltersButNotPrivateOrUnknownOnes() {
+        String privateCare=PublicRegistrationPostgresTest.number(),unknownCare=PublicRegistrationPostgresTest.number();
+        jdbc.update("UPDATE shelter.shelters SET public_care_reg_no=? WHERE id=?",privateCare,scope);
+        var privateRow=record.deepCopy().put("desertionNo",PublicRegistrationPostgresTest.number()).put("careRegNo",privateCare);
+        var unknownRow=record.deepCopy().put("desertionNo",PublicRegistrationPostgresTest.number()).put("careRegNo",unknownCare);
+        var w=store.claim();store.admit(w,store.scan(w),new PublicAnimalClient.Page(List.of(privateRow,record,unknownRow),false));store.release(w.token());
+        assertThat(jdbc.queryForList("SELECT animal_id FROM shelter.public_import_items WHERE permission_id=?",String.class,permission)).containsExactly(animal);
+    }
+    @Test void anEmptyDateMovesBackOneDayAndTheThreeMonthBoundaryIsInclusive() {
+        var w=store.claim();var first=store.scan(w);store.admit(w,first,new PublicAnimalClient.Page(List.of(),false));store.release(w.token());
+        assertThat(jdbc.queryForObject("SELECT scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date-1 FROM shelter.public_import_control",Boolean.class)).isTrue();
+        jdbc.update("UPDATE shelter.public_import_control SET scan_date=(scan_anchor-interval '3 months')::date,next_scan_at=now()");
+        w=store.claim();assertThat(store.scan(w).date()).isEqualTo(today().minusMonths(3));
+        store.admit(w,store.scan(w),new PublicAnimalClient.Page(List.of(),false));store.release(w.token());
+        w=store.claim();assertThat(w.animal()).isEqualTo("WAIT");assertThat(store.scan(w)).isNull();store.release(w.token());
+    }
+    @Test void aMismatchedDateRollsBackTheEntireNationalPage() {
+        var w=store.claim();var wrong=record.deepCopy().put("happenDt","20250110");
+        assertThatThrownBy(()->store.admit(w,store.scan(w),new PublicAnimalClient.Page(List.of(record,wrong),false))).hasMessage("IMPORT_SOURCE_DATE_MISMATCH");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shelter.public_import_items WHERE permission_id=?",Integer.class,permission)).isZero();store.release(w.token());
+    }
+    @Test void aPreviouslyQueuedButNowOutOfWindowAnimalIsSkippedWithoutBuyingImages() {
+        discovered(animal,today().minusMonths(3).minusDays(1));
+        jdbc.update("UPDATE shelter.public_import_control SET scan_date=(scan_anchor-interval '3 months')::date-1");
+        record.put("happenDt",today().minusMonths(3).minusDays(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        worker.tick();assertThat(stage()).isEqualTo("SKIPPED");
+        assertThat(jdbc.queryForObject("SELECT failure_code FROM shelter.public_import_items WHERE animal_id=?",String.class,animal)).isEqualTo("IMPORT_SOURCE_OUTSIDE_WINDOW");
+        verifyNoInteractions(suggestions,photoClient,storage);
+    }
+
 }

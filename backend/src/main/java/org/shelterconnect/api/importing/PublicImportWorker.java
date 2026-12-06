@@ -30,7 +30,7 @@ public class PublicImportWorker {
         try {
             if("WAIT".equals(w.animal()))return;
             if(w.animal()==null) {
-                var scan=store.scan(w);if(scan!=null)store.admit(w,scan,client.discoverProtected(scan.care(),scan.date(),scan.page()));
+                var scan=store.scan(w);if(scan!=null)store.admit(w,scan,client.discoverProtectedOn(scan.date(),scan.page()));
                 return;
             }
             advance(w);
@@ -59,6 +59,9 @@ public class PublicImportWorker {
                 if(store.activeJobExists()) {waitFor(w,data);return;}
                 var record=source(w);
                 if(!sameActive(w,record)){save(w,"SKIPPED",data,"IMPORT_SOURCE_NOT_ACTIVE");return;}
+                if(!inDiscoveryWindow(record,java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")))) {
+                    save(w,"SKIPPED",data,"IMPORT_SOURCE_OUTSIDE_WINDOW");return;
+                }
                 PublicImportPhotoClient.uri(record.path("popfile1").asText());
                 var body=json.createObjectNode().put("shelterId",w.scope().toString()).put("publicAnimalId",w.animal())
                     .put("name",name(record)).put("avatarKey","public-"+w.animal()).put("breed",trim(record.path("kindNm").asText("강아지"),120))
@@ -148,6 +151,12 @@ public class PublicImportWorker {
         return record!=null && w.animal().equals(record.path("desertionNo").asText())
             && w.source().path("careRegNo").asText().equals(record.path("careRegNo").asText())
             && Set.of("보호중","공고중").contains(record.path("processState").asText());
+    }
+    static boolean inDiscoveryWindow(JsonNode record,java.time.LocalDate today) {
+        try {
+            var date=java.time.LocalDate.parse(record.path("happenDt").asText(),java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+            return !date.isAfter(today) && !date.isBefore(today.minusMonths(3));
+        } catch(RuntimeException invalid) {return false;}
     }
     static UUID request(Work w,String stage){return UUID.nameUUIDFromBytes(("public-api-auto-v1:"+w.animal()+":"+stage).getBytes(StandardCharsets.UTF_8));}
     static String name(JsonNode record){return trim(record.path("kindNm").asText("강아지").replace("[개]","").strip(),55)+" "+record.path("desertionNo").asText().substring(11);}

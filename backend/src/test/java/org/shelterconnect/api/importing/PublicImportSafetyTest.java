@@ -24,4 +24,12 @@ class PublicImportSafetyTest {
         assertThat(PublicImportWorker.errorCode(new RuntimeException("GET https://example/?secret=credential"))).isEqualTo("IMPORT_STAGE_FAILED");
         assertThat(PublicImportWorker.errorCode(new RuntimeException("SQL select private_value"))).isEqualTo("IMPORT_STAGE_FAILED");
     }
+    @Test void onlyNewRegistrationsRequireTheInclusiveCurrentThreeMonthWindow() {
+        var today=java.time.LocalDate.of(2027,1,31);var row=new tools.jackson.databind.json.JsonMapper().createObjectNode();
+        for(String date:java.util.List.of("20261031","20270131"))
+            assertThat(PublicImportWorker.inDiscoveryWindow(row.put("happenDt",date),today)).isTrue();
+        for(String date:java.util.List.of("20261030","20270201","20260230","unknown"))
+            assertThat(PublicImportWorker.inDiscoveryWindow(row.put("happenDt",date),today)).isFalse();
+    }
+
 }

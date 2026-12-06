@@ -17,7 +17,7 @@ import org.shelterconnect.api.management.PublicAnimalClient;
 public class PublicImportStore {
     public record Work(UUID token,UUID permission,UUID subject,UUID scope,int limit,
         String animal,String stage,JsonNode source,ObjectNode checkpoint,UUID dog,UUID job) {}
-    public record Scan(String care,int page,LocalDate date) {}
+    public record Scan(int page,LocalDate date) {}
     private final JdbcClient jdbc;private final JsonMapper json;private final TransactionTemplate tx;private final String provider;
     public PublicImportStore(JdbcClient jdbc,JsonMapper json,PlatformTransactionManager manager,org.shelterconnect.api.auth.SupabaseProperties auth) {
         this.provider=auth.providerKey();this.jdbc=jdbc;this.json=json;tx=new TransactionTemplate(manager);tx.setTimeout(10);
@@ -44,19 +44,44 @@ public class PublicImportStore {
                 """).param("p",permission,java.sql.Types.OTHER).param("provider",provider).query((rs,n)->new UUID[]{UUID.fromString(rs.getString(1)),rs.getObject(2,UUID.class)}).optional();
             if(identity.isEmpty()) {controlError(token,"IMPORT_PERMISSION_REQUIRED");release(token);return null;}
             var id=identity.get();
-            var work=jdbc.sql("""
-                SELECT *,next_run_at<=now() due FROM shelter.public_import_items
-                WHERE stage NOT IN ('PUBLISHED','SKIPPED','FAILED') ORDER BY created_at,animal_id LIMIT 1
-                """).query((rs,n)->rs.getBoolean("due")?new Work(token,rs.getObject("permission_id",UUID.class),id[0],id[1],(int)settings.get()[1],
-                    rs.getString("animal_id"),rs.getString("stage"),json.readTree(rs.getString("source_record")),
-                    (ObjectNode)json.readTree(rs.getString("checkpoint")),rs.getObject("dog_id",UUID.class),rs.getObject("job_id",UUID.class)):
-                    new Work(token,permission,id[0],id[1],0,"WAIT",null,null,null,null,null)).optional();
-            if(work.isPresent() && !work.get().permission().equals(permission)) {
-                controlError(token,"IMPORT_SCOPE_CHANGED");release(token);return null;
-            }
-            return work.orElse(new Work(token,permission,id[0],id[1],(int)settings.get()[1],null,null,null,null,null,null));
+            var started=nextWork(token,id,(int)settings.get()[1],true);
+            if(started.isPresent())return authorized(started.get(),permission,token);
+            // A running animal finishes first. Before starting another one, periodically
+            // look from today again so a multi-day backlog cannot hide new arrivals.
+            jdbc.sql("""
+                UPDATE shelter.public_import_control SET scan_anchor=(now() AT TIME ZONE 'Asia/Seoul')::date,
+                  scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date,page_no=1,next_scan_at=now(),
+                  next_priority_refresh_at=now()+interval '6 hours'
+                WHERE singleton AND (next_priority_refresh_at<=now() OR scan_date>scan_anchor)
+                """).update();
+            var pending=nextWork(token,id,(int)settings.get()[1],false);
+            var horizon=jdbc.sql("SELECT scan_date,scan_anchor,next_scan_at<=now() due FROM shelter.public_import_control WHERE singleton")
+                .query((rs,n)->new Object[]{rs.getDate(1).toLocalDate(),rs.getDate(2).toLocalDate(),rs.getBoolean(3)}).single();
+            LocalDate date=(LocalDate)horizon[0],anchor=(LocalDate)horizon[1];
+            boolean exhausted=date.isBefore(anchor.minusMonths(3));
+            if(pending.isPresent() && (exhausted || pending.get().source().path("happenDt").asText()
+                    .compareTo(date.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE))>=0))
+                return authorized(pending.get(),permission,token);
+            // An older queued animal cannot overtake an unscanned newer rescue date.
+            return new Work(token,permission,id[0],id[1],(int)settings.get()[1],
+                exhausted || !(boolean)horizon[2]?"WAIT":null,null,null,null,null,null);
         });
     }
+    private Work authorized(Work work,UUID permission,UUID token) {
+        if(!work.permission().equals(permission)) {
+            controlError(token,"IMPORT_SCOPE_CHANGED");release(token);return null;
+        }
+        return work;
+    }
+    private Optional<Work> nextWork(UUID token,UUID[] identity,int limit,boolean started) {
+        String predicate=started?"stage NOT IN ('DISCOVERED','PUBLISHED','SKIPPED','FAILED')":"stage='DISCOVERED'";
+        String order=started?"created_at,animal_id":"(source_record->>'happenDt') DESC NULLS LAST,created_at,animal_id";
+        return jdbc.sql("SELECT *,next_run_at<=now() due FROM shelter.public_import_items WHERE "+predicate+" ORDER BY "+order+" LIMIT 1")
+            .query((rs,n)->new Work(token,rs.getObject("permission_id",UUID.class),identity[0],identity[1],limit,
+                rs.getBoolean("due")?rs.getString("animal_id"):"WAIT",rs.getString("stage"),json.readTree(rs.getString("source_record")),
+                (ObjectNode)json.readTree(rs.getString("checkpoint")),rs.getObject("dog_id",UUID.class),rs.getObject("job_id",UUID.class))).optional();
+    }
+
     private void lock(Work w) {
         if(jdbc.sql("SELECT singleton FROM shelter.public_import_control WHERE enabled AND permission_id=:p AND lease_token=:t AND lease_until>now() FOR UPDATE")
             .param("t",w.token()).param("p",w.permission()).query(Boolean.class).optional().isEmpty())throw new IllegalStateException("IMPORT_LEASE_LOST");
@@ -81,19 +106,11 @@ public class PublicImportStore {
         return atomic(w,()->{
             if(w.limit()>0 && jdbc.sql("SELECT count(*) FROM shelter.public_import_items WHERE created_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')")
                 .query(Integer.class).single()>=w.limit())return null;
-            var control=jdbc.sql("SELECT care_cursor,page_no,scan_date,next_scan_at<=now() due FROM shelter.public_import_control WHERE singleton")
-                .query((rs,n)->new Object[]{rs.getString(1),rs.getInt(2),rs.getDate(3).toLocalDate(),rs.getBoolean(4)}).single();
-            if(!(boolean)control[3])return null;
-            String cursor=(String)control[0];int page=(int)control[1];LocalDate date=(LocalDate)control[2];
-            // Use a stable window for all pages of this shelter. Move to a fresh window on the next shelter.
-            var care=jdbc.sql("SELECT public_care_reg_no FROM shelter.shelters WHERE is_public AND approval_status='APPROVED' AND public_care_reg_no>=:care ORDER BY public_care_reg_no LIMIT 1")
-                .param("care",cursor).query(String.class).optional();
-            if(care.isEmpty()) {
-                jdbc.sql("UPDATE shelter.public_import_control SET care_cursor='',page_no=1,next_scan_at=now()+interval '6 hours',scan_date=(now() AT TIME ZONE 'Asia/Seoul')::date WHERE singleton").update();return null;
-            }
-            if(page==1)date=LocalDate.now(ZoneId.of("Asia/Seoul"));
-            jdbc.sql("UPDATE shelter.public_import_control SET scan_date=:d WHERE singleton").param("d",date).update();
-            return new Scan(care.get(),page,date);
+            var control=jdbc.sql("SELECT page_no,scan_date,scan_anchor,next_scan_at<=now() due FROM shelter.public_import_control WHERE singleton")
+                .query((rs,n)->new Object[]{rs.getInt(1),rs.getDate(2).toLocalDate(),rs.getDate(3).toLocalDate(),rs.getBoolean(4)}).single();
+            LocalDate date=(LocalDate)control[1];
+            if(!(boolean)control[3] || date.isBefore(((LocalDate)control[2]).minusMonths(3)))return null;
+            return new Scan((int)control[0],date);
         });
     }
     public void admit(Work w,Scan scan,PublicAnimalClient.Page page) {
@@ -103,18 +120,19 @@ public class PublicImportStore {
             for(var row:page.records()) {
                 if(remaining<=0){full=true;break;}
                 String animal=row.path("desertionNo").asText();
-                if(!scan.care().equals(row.path("careRegNo").asText()))throw new IllegalStateException("IMPORT_SOURCE_MISMATCH");
+                if(!scan.date().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE).equals(row.path("happenDt").asText()))
+                    throw new IllegalStateException("IMPORT_SOURCE_DATE_MISMATCH");
                 remaining-=jdbc.sql("""
                     INSERT INTO shelter.public_import_items(animal_id,permission_id,source_record)
                     SELECT :a,:p,CAST(:r AS jsonb) WHERE NOT EXISTS(SELECT 1 FROM shelter.public_animal_sources WHERE animal_id=:a)
                       AND EXISTS(SELECT 1 FROM shelter.shelters WHERE public_care_reg_no=:care AND is_public AND approval_status='APPROVED')
                     ON CONFLICT(animal_id) DO NOTHING
-                    """).param("a",animal).param("p",w.permission()).param("r",row.toString()).param("care",scan.care()).update();
+                    """).param("a",animal).param("p",w.permission()).param("r",row.toString()).param("care",row.path("careRegNo").asText()).update();
             }
-            String cursor=scan.care();int next=scan.page();
-            if(!full) {if(page.more())next++;else {cursor=String.format("%015d",Long.parseLong(cursor)+1);next=1;}}
-            jdbc.sql("UPDATE shelter.public_import_control SET care_cursor=:c,page_no=:p,last_scan_at=now(),last_error=NULL,next_scan_at=now()+interval '30 seconds',updated_at=now() WHERE singleton")
-                .param("c",cursor).param("p",next).update();return true;
+            LocalDate date=scan.date();int next=scan.page();
+            if(!full) {if(page.more())next++;else {date=date.minusDays(1);next=1;}}
+            jdbc.sql("UPDATE shelter.public_import_control SET scan_date=:d,page_no=:p,last_scan_at=now(),last_error=NULL,next_scan_at=now()+interval '30 seconds',updated_at=now() WHERE singleton")
+                .param("d",date).param("p",next).update();return true;
         });
     }
     public void requirePublishableSource(Work w) {
@@ -131,7 +149,7 @@ public class PublicImportStore {
         return json.readTree(jdbc.sql("""
             SELECT json_build_object(
               'control',(SELECT json_build_object('enabled',enabled,'dailyLimit',daily_limit,'dailyLimitUnlimited',daily_limit=0,'lastScanAt',last_scan_at,
-                'nextScanAt',next_scan_at,'lastError',last_error) FROM shelter.public_import_control WHERE singleton),
+                'nextScanAt',next_scan_at,'lastError',last_error,'scanDate',scan_date,'scanAnchor',scan_anchor,'nextPriorityRefreshAt',next_priority_refresh_at) FROM shelter.public_import_control WHERE singleton),
               'shelterSync',(SELECT json_build_object('lastSuccessAt',last_success_at,'nextRunAt',next_run_at,
                 'lastError',last_error,'running',lease_until>now(),'result',result) FROM shelter.public_shelter_sync_control WHERE singleton),
               'stages',(SELECT coalesce(json_object_agg(stage,n),'{}'::json) FROM
