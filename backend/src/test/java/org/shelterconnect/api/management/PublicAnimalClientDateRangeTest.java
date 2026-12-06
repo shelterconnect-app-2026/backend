@@ -80,4 +80,20 @@ class PublicAnimalClientDateRangeTest {
         });
         assertThat(pinned.discoverProtected("342418201300001",date,1).records()).isEmpty();
     }
+    @Test @SuppressWarnings("unchecked") void nationalDiscoveryPinsBothDatesWithoutAShelterOrAssumedResultOrder() throws Exception {
+        when(http.send(any(HttpRequest.class),org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any())).thenAnswer(call->{
+            var request=(HttpRequest)call.getArgument(0);var query=request.uri().getRawQuery();
+            assertThat(query).contains("bgnde=20261130","endde=20261130","state=protect","upkind=417000","numOfRows=20").doesNotContain("care_reg_no");
+            String payload="{\"response\":{\"header\":{\"resultCode\":\"00\"},\"body\":{\"totalCount\":0,\"pageNo\":1,\"numOfRows\":20,\"items\":\"\"}}}";
+            HttpResponse<InputStream> response=mock(HttpResponse.class);when(response.statusCode()).thenReturn(200);
+            when(response.body()).thenReturn(new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8)));return response;
+        });
+        assertThat(client.discoverProtectedOn(LocalDate.of(2026,11,30),1).records()).isEmpty();
+    }
+    @Test void futureNationalDatesAndNullLegacyShelterScopesAreRejectedBeforeAnyRequest() {
+        assertThatThrownBy(()->client.discoverProtectedOn(LocalDate.of(2026,12,2),1)).isInstanceOf(ManagementException.class);
+        assertThatThrownBy(()->client.discoverProtected(null,LocalDate.of(2026,12,1),1)).isInstanceOf(ManagementException.class);
+        verifyNoInteractions(http);
+    }
+
 }

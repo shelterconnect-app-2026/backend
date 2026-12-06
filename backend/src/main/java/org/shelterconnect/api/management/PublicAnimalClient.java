@@ -38,21 +38,26 @@ public class PublicAnimalClient {
     public record Page(List<JsonNode> records,boolean more) {}
     /** A bounded page from an explicitly approved shelter, with a pinned date window. */
     public Page discover(String care,LocalDate start,LocalDate end,int page) {
-        if(start==null || end==null || start.isBefore(end.minusDays(31)))throw unavailable();
+        if(care==null || start==null || end==null || start.isBefore(end.minusDays(31)))throw unavailable();
         return discoverRange(care,start,end,page);
     }
     /** Pin a calendar-three-month window; very old start dates can silently return no data. */
     public Page discoverProtected(String care,LocalDate end,int page) {
-        if(end==null)throw unavailable();
+        if(care==null || end==null)throw unavailable();
         return discoverRange(care,end.minusMonths(3),end,page);
+    }
+    /** A single national rescue date makes priority independent of shelter/page ordering. */
+    public Page discoverProtectedOn(LocalDate date,int page) {
+        if(date==null)throw unavailable();
+        return discoverRange(null,date,date,page);
     }
     private Page discoverRange(String care,LocalDate start,LocalDate end,int page) {
         requireKey();
-        if(care==null || !care.matches("[0-9]{15}") || start==null || end==null || start.isAfter(end)
+        if(care!=null && !care.matches("[0-9]{15}") || start==null || end==null || start.isAfter(end)
             || end.isAfter(LocalDate.now(clock)) || page<1 || page>Integer.MAX_VALUE/20)
             throw unavailable();
         String query="?serviceKey="+URLEncoder.encode(URLDecoder.decode(key,StandardCharsets.UTF_8),StandardCharsets.UTF_8)
-            +"&upkind=417000&state=protect&care_reg_no="+care+"&pageNo="+page+"&numOfRows=20&_type=json"
+            +"&upkind=417000&state=protect"+(care==null?"":"&care_reg_no="+care)+"&pageNo="+page+"&numOfRows=20&_type=json"
             +"&bgnde="+start.format(DateTimeFormatter.BASIC_ISO_DATE)+"&endde="+end.format(DateTimeFormatter.BASIC_ISO_DATE);
         try {
             var request=HttpRequest.newBuilder(URI.create(ENDPOINT+query)).timeout(Duration.ofSeconds(30)).GET().build();
@@ -81,7 +86,8 @@ public class PublicAnimalClient {
         var rows=new ArrayList<JsonNode>();var ids=new HashSet<String>();
         for(var item:items) {
             String id=item.path("desertionNo").asText();
-            if(!id.matches("[0-9]{15}") || !ids.add(id) || !care.equals(item.path("careRegNo").asText())
+            if(!id.matches("[0-9]{15}") || !ids.add(id) || !item.path("careRegNo").asText().matches("[0-9]{15}")
+                || care!=null && !care.equals(item.path("careRegNo").asText())
                 || !"417000".equals(item.path("upKindCd").asText()))throw unavailable();
             LocalDate date;
             try {date=LocalDate.parse(item.path("happenDt").asText(),DateTimeFormatter.BASIC_ISO_DATE);}
